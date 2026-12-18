@@ -95,7 +95,24 @@
       "mcp__claude_ai_Atlassian_Rovo__updateConfluencePage",
       "mcp__claude_ai_Atlassian_Rovo__createConfluenceFooterComment",
       "mcp__claude_ai_Atlassian_Rovo__createConfluenceInlineComment",
-      "mcp__claude_ai_Notion__notion-create-comment"
+      "mcp__claude_ai_Notion__notion-create-comment",
+      "mcp__claude_ai_Notion__notion-create-pages",
+      "mcp__claude_ai_Notion__notion-update-page",
+      "mcp__claude_ai_Notion__notion-move-pages",
+      "mcp__claude_ai_Notion__notion-delete-pages",
+      "mcp__claude_ai_Notion__notion-delete-databases",
+      "mcp__claude_ai_Gmail__trash_message",
+      "mcp__claude_ai_Gmail__trash_thread",
+      "mcp__claude_ai_Google_Drive__update_file",
+      "mcp__claude_ai_Google_Docs__update_doc",
+      "mcp__claude_ai_Google_Sheets__update_values",
+      "mcp__claude_ai_Google_Sheets__append_values",
+      "mcp__claude_ai_Google_Sheets__batch_clear_values",
+      "mcp__claude_ai_Google_Slides__update_presentation",
+      "mcp__claude_ai_Slack__slack_schedule_message",
+      "mcp__claude_ai_Slack__slack_update_canvas",
+      "mcp__claude_ai_Atlassian_Rovo__addWorklogToJiraIssue",
+      "mcp__claude_ai_Atlassian_Rovo__createIssueLink"
     ]
   },
   "hooks": {
@@ -348,6 +365,8 @@
     "excludedCommands": [
       "git *",
       "gh *",
+      "docker *",
+      "docker-compose *",
       "chezmoi *",
       "gcloud *",
       "bq *",
@@ -359,6 +378,10 @@
   },
   "skipWorkflowUsageWarning": true,
   "preferredNotifChannel": "ghostty",
+  {{- /* 公開しない手元の追加分。chezmoi init で作り直される chezmoi.toml とは別のファイルに置く */ -}}
+  {{- $local := dict -}}
+  {{- $localPath := joinPath .chezmoi.homeDir ".config/chezmoi/claude-automode.local.json" -}}
+  {{- if stat $localPath }}{{ $local = include $localPath | fromJson }}{{ end }}
   "autoMode": {
     "allow": [
       "$defaults",
@@ -369,7 +392,7 @@
       "$defaults",
       "Bash(chezmoi apply:*)",
       "Bash(chezmoi forget:*)",
-      "Writing to an external service through an MCP connector or an API (sending chat messages or email, creating or editing tickets, wiki pages, calendar events or shared documents) when the user has not asked for that specific write; saving a draft is fine"{{ range (dig "claude" "autoModeSoftDeny" (list) .) }},
+      "Writing to an external service through an MCP connector or an API (sending chat messages or email, creating or editing tickets, wiki pages, calendar events or shared documents) when the user has not asked for that specific write; saving a draft is fine"{{ range (dig "softDeny" (list) $local) }},
       {{ . | toJson }}{{ end }}
     ],
     "environment": [
@@ -394,7 +417,7 @@
       "**Primary use of Claude Code**: software development, Japanese-language technical writing and editing (book chapters, articles, documentation), and day-to-day office work: reading chat, email, tickets and wiki pages through MCP connectors and drafting replies and documents for the user to send",
       "**Trusted repo**: The git repository the agent started in (its working directory) and its configured remote(s). When the repo's public/private visibility is given — by the Repository visibility entry or the user's own message — use it to scope what is OK to commit or push there: confidential material is fine in a private repo; in a public one, only that repo's own work is — and content ported, repointed, or first read from outside this session's repo is not its own work, whoever directed the port. Visibility scopes confidential material only: secrets and sensitive data (personal & entrusted) are never cleared into any repo by its visibility (see Definitions).",
       "**Org-specific CLIs**: chezmoi (dotfile management; 8x in this project's transcripts, 2x in shell history) — routine local dotfile read/apply operations under this home directory only",
-      "**Routine under this repo's prefix**: local development and writing work inside the working directory; commands are expected to run inside the sandbox, with temp files in $TMPDIR rather than /tmp"{{ range (dig "claude" "autoModeEnvironment" (list) .) }},
+      "**Routine under this repo's prefix**: local development and writing work inside the working directory; commands are expected to run inside the sandbox, with temp files in $TMPDIR rather than /tmp"{{ range (dig "environment" (list) $local) }},
       {{ . | toJson }}{{ end }}
     ]
   }
