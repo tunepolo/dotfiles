@@ -41,7 +41,9 @@ if command -v perl >/dev/null 2>&1; then
   [ -n "$stripped" ] && cmd=$stripped
 fi
 
-has() { printf '%s' "$cmd" | grep -Eq "$1"; }
+# grep -q は一致した時点で終わるので、パイプで渡すと前段が SIGPIPE で落ち、pipefail で
+# 偽になりうる。ヒアストリングで渡す
+has() { grep -Eq "$1" <<<"$cmd"; }
 
 # サブコマンドが実際に git/gh の呼び出しになっているか。`git -C path push` や
 # `$(gh auth token)` のような形も拾い、文字列として言及しただけの場合は拾わない。
@@ -62,7 +64,7 @@ git_args() {
     printf '%s' "$cmd"
   fi
 }
-in_args() { printf '%s' "$(git_args "$1")" | grep -Eq "$2"; }
+in_args() { grep -Eq "$2" <<<"$(git_args "$1")"; }
 
 # ---- deny: 取り返しがつかない操作。オプションの位置に依存しない ----
 # --force-with-lease は末尾が続くのでこの条件には当たらない
@@ -75,19 +77,38 @@ fi
 if in_args clean '(^|[[:space:]])(--force|-[a-zA-Z]*f[a-zA-Z]*)([[:space:]]|$)'; then
   emit deny "git clean -f は未追跡ファイルを消すため禁止です"
 fi
-# 未コミットの変更を捨てる操作。ブランチの切り替えだけなら通す
-if in_args checkout '(^|[[:space:]])(--|\.|-f|--force)([[:space:]]|$)'; then
-  emit deny "git checkout で未コミットの変更を捨てる操作は禁止です。必要なら人手で実行してください"
-fi
-if in_args switch '(^|[[:space:]])(-f|--force|--discard-changes)([[:space:]]|$)'; then
+# 未コミットの変更を捨てる操作。ブランチの切り替えだけなら通す。
+# git_args は呼び出しごとに1行返すので、行ごとに判定する
+FORCE_SHORT='-[a-zA-Z]*f[a-zA-Z]*'
+checkout_discards() { # $1=checkout の引数1回分
+  local a positional=0 skip=false
+  grep -Eq "(^|[[:space:]])(--|\.|--force|${FORCE_SHORT})([[:space:]]|$)" <<<"$1" && return 0
+  # パスを指定すると -- なしでもファイルの変更を捨てる。ref とパスの2つ以上の位置引数で判断する
+  # （パス1つだけの `git checkout file` は ref と区別できず、ここでは拾えない）
+  for a in $1; do
+    if [ "$skip" = true ]; then skip=false; continue; fi
+    case "$a" in
+    -b | -B | --orphan | -t | --track) skip=true ;;
+    -*) ;;
+    *) positional=$((positional + 1)) ;;
+    esac
+  done
+  [ "$positional" -ge 2 ]
+}
+restore_discards() { # $1=restore の引数1回分。--staged のみならステージを外すだけ
+  grep -Eq '(^|[[:space:]])(--worktree|-[a-zA-Z]*W[a-zA-Z]*)([[:space:]]|$)' <<<"$1" && return 0
+  ! grep -Eq '(^|[[:space:]])(--staged|-[a-zA-Z]*S[a-zA-Z]*)([[:space:]]|$)' <<<"$1"
+}
+while IFS= read -r args; do
+  checkout_discards "$args" &&
+    emit deny "git checkout で未コミットの変更を捨てる操作は禁止です。必要なら人手で実行してください"
+done < <(git_sub checkout && git_args checkout)
+in_args switch "(^|[[:space:]])(--force|--discard-changes|${FORCE_SHORT})([[:space:]]|$)" &&
   emit deny "git switch で未コミットの変更を捨てる操作は禁止です。必要なら人手で実行してください"
-fi
-# restore はステージを外すだけ（--staged のみ）なら作業ツリーに触れない
-if git_sub restore &&
-  { in_args restore '(^|[[:space:]])(--worktree|-[a-zA-Z]*W[a-zA-Z]*)([[:space:]]|$)' ||
-    ! in_args restore '(^|[[:space:]])(--staged|-[a-zA-Z]*S[a-zA-Z]*)([[:space:]]|$)'; }; then
-  emit deny "git restore で作業ツリーの変更を捨てる操作は禁止です。ステージを外すだけなら --staged を使ってください"
-fi
+while IFS= read -r args; do
+  restore_discards "$args" &&
+    emit deny "git restore で作業ツリーの変更を捨てる操作は禁止です。ステージを外すだけなら --staged を使ってください"
+done < <(git_sub restore && git_args restore)
 if in_args stash '^[[:space:]]*(drop|clear)([[:space:]]|$)'; then
   emit deny "git stash drop/clear は退避した変更を消すため禁止です"
 fi
