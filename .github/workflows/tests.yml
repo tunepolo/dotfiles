@@ -38,6 +38,16 @@ jobs:
       - name: Run bash-guard behavior tests
         run: bash tests/bash-guard.test.sh
 
+  md-guard:
+    name: md-guard hook test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Run md-guard behavior tests
+        run: bash tests/md-guard.test.sh
+
   pre-commit-hook:
     name: pre-commit hook test (macOS)
     runs-on: macos-latest

@@ -142,6 +142,19 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 \"$HOME/.claude/hooks/md-guard.py\"",
+            "timeout": 10,
+            "statusMessage": "md-guard"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
