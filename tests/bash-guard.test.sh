@@ -90,6 +90,9 @@ assert_decision pass "checkout -b の出力を捨てる" 'git checkout -b x orig
 assert_decision pass "リダイレクト先が空白の後" 'git checkout main > /dev/null 2>&1'
 assert_decision pass "コミットメッセージで restore に触れる" 'git commit -m "docs: git restore file の扱いを書く"'
 assert_decision pass "コミットメッセージで checkout -- に触れる" "git commit -m 'git checkout -- を止める'"
+assert_decision deny "メッセージ内のコマンド置換は実行される" 'git commit -m "$(git restore src/a.go)"'
+assert_decision deny "メッセージ内のバッククォートも実行される" 'git commit -m "`git stash drop`"'
+assert_decision deny "パスの直後にリダイレクトを続けても捨てる操作" 'git checkout main src/a.go>out.txt'
 assert_decision pass "--message= で stash drop に触れる" 'git commit --message="git stash drop を止める"'
 assert_decision pass "checkout でブランチを切り替える" 'git checkout main'
 assert_decision pass "checkout -b" 'git checkout -b feature/x'

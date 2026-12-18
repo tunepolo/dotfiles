@@ -40,9 +40,10 @@ if command -v perl >/dev/null 2>&1; then
     perl -0777 -pe 's/(<<-?\s*(["\x27]?)(\w+)\2)(.*?)^[ \t]*\3[ \t]*$/$1/msg' 2>/dev/null)
   [ -n "$stripped" ] && cmd=$stripped
   # 引用符で囲んだコミットメッセージも実行されないので外す。「git restore の扱いを書く」
-  # のようなメッセージを、restore の呼び出しと誤認しない
+  # のようなメッセージを、restore の呼び出しと誤認しない。ダブルクォートの中の $ と
+  # バッククォートは展開・実行されるので、それを含むメッセージは外さない
   stripped=$(printf '%s' "$cmd" |
-    perl -0777 -pe 's/(\s(?:-m|--message))(=|\s+)("(?:[^"\\]|\\.)*"|\x27[^\x27]*\x27)/$1$2MSG/g' 2>/dev/null)
+    perl -0777 -pe 's/(\s(?:-m|--message))(=|\s+)("(?:[^"\\\$\x60]|\\.)*"|\x27[^\x27]*\x27)/$1$2MSG/g' 2>/dev/null)
   [ -n "$stripped" ] && cmd=$stripped
 fi
 
@@ -93,8 +94,11 @@ checkout_discards() { # $1=checkout の引数1回分
   for a in $1; do
     if [ "$skip" = true ]; then skip=false; continue; fi
     case "$a" in
-    -b | -B | --orphan | *[\<\>]) skip=true ;; # 値を取るオプションと、行き先が次に来るリダイレクト
-    -* | *[\<\>]* | \&*) ;; # オプションとリダイレクト（2>&1、>/dev/null）は数えない
+    # 値を取るオプションと、行き先が次の語に来るリダイレクト（> /dev/null）
+    -b | -B | --orphan | \> | \>\> | \< | [0-9]\> | [0-9]\>\> | \&\>) skip=true ;;
+    # オプションと、語の先頭から始まるリダイレクト（2>&1、>/dev/null）は数えない。
+    # a.go>out のように途中に > がある語はパスとして数える
+    -* | [\<\>]* | [0-9][\<\>]* | \&*) ;;
     *) positional=$((positional + 1)) ;;
     esac
   done
@@ -114,7 +118,7 @@ while IFS= read -r args; do
   restore_discards "$args" &&
     emit deny "git restore で作業ツリーの変更を捨てる操作は禁止です。ステージを外すだけなら --staged を使ってください"
 done < <(git_sub restore && git_args restore)
-if in_args stash '^[[:space:]]*(drop|clear)([[:space:]]|$)'; then
+if in_args stash '^[[:space:]]*(drop|clear)([^[:alnum:]_-]|$)'; then
   emit deny "git stash drop/clear は退避した変更を消すため禁止です"
 fi
 if git_sub filter-repo || git_sub filter-branch; then
