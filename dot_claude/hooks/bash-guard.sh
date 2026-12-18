@@ -75,6 +75,22 @@ fi
 if in_args clean '(^|[[:space:]])(--force|-[a-zA-Z]*f[a-zA-Z]*)([[:space:]]|$)'; then
   emit deny "git clean -f は未追跡ファイルを消すため禁止です"
 fi
+# 未コミットの変更を捨てる操作。ブランチの切り替えだけなら通す
+if in_args checkout '(^|[[:space:]])(--|\.|-f|--force)([[:space:]]|$)'; then
+  emit deny "git checkout で未コミットの変更を捨てる操作は禁止です。必要なら人手で実行してください"
+fi
+if in_args switch '(^|[[:space:]])(-f|--force|--discard-changes)([[:space:]]|$)'; then
+  emit deny "git switch で未コミットの変更を捨てる操作は禁止です。必要なら人手で実行してください"
+fi
+# restore はステージを外すだけ（--staged のみ）なら作業ツリーに触れない
+if git_sub restore &&
+  { in_args restore '(^|[[:space:]])(--worktree|-[a-zA-Z]*W[a-zA-Z]*)([[:space:]]|$)' ||
+    ! in_args restore '(^|[[:space:]])(--staged|-[a-zA-Z]*S[a-zA-Z]*)([[:space:]]|$)'; }; then
+  emit deny "git restore で作業ツリーの変更を捨てる操作は禁止です。ステージを外すだけなら --staged を使ってください"
+fi
+if in_args stash '^[[:space:]]*(drop|clear)([[:space:]]|$)'; then
+  emit deny "git stash drop/clear は退避した変更を消すため禁止です"
+fi
 if git_sub filter-repo || git_sub filter-branch; then
   emit deny "履歴の書き換えは禁止です"
 fi
