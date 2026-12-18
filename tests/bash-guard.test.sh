@@ -93,6 +93,8 @@ assert_decision pass "コミットメッセージで checkout -- に触れる" "
 assert_decision deny "メッセージ内のコマンド置換は実行される" 'git commit -m "$(git restore src/a.go)"'
 assert_decision deny "メッセージ内のバッククォートも実行される" 'git commit -m "`git stash drop`"'
 assert_decision deny "外側のダブルクォート内のシングルクォートは展開される" "sh -c \"git commit -m '\$(git restore src/a.go)'\""
+assert_decision deny "引用符の入れ子で区切りを偽る" "echo \"x -m 'y\" ; git restore src/a.go ; echo \"z'\""
+assert_decision deny "シングルクォートで区切りを偽る" "echo 'x -m \"y' ; git restore src/a.go ; echo '\"'"
 assert_decision deny "パスの直後にリダイレクトを続けても捨てる操作" 'git checkout main src/a.go>out.txt'
 assert_decision pass "--message= で stash drop に触れる" 'git commit --message="git stash drop を止める"'
 assert_decision pass "checkout でブランチを切り替える" 'git checkout main'
