@@ -84,6 +84,13 @@ assert_decision deny "checkout -qf（短いフラグの束）" 'git checkout -qf
 assert_decision deny "checkout <ref> <path> は -- なしでも変更を捨てる" 'git checkout HEAD src/a.go'
 assert_decision pass "checkout -b <name> <start>" 'git checkout -b feature/x origin/main'
 assert_decision pass "checkout --track" 'git checkout --track origin/feature/x'
+assert_decision pass "checkout --track -b <name> <start>" 'git checkout --track -b feat origin/feat'
+assert_decision pass "checkout の出力をリダイレクト" 'git checkout main 2>&1'
+assert_decision pass "checkout -b の出力を捨てる" 'git checkout -b x origin/main >/dev/null'
+assert_decision pass "リダイレクト先が空白の後" 'git checkout main > /dev/null 2>&1'
+assert_decision pass "コミットメッセージで restore に触れる" 'git commit -m "docs: git restore file の扱いを書く"'
+assert_decision pass "コミットメッセージで checkout -- に触れる" "git commit -m 'git checkout -- を止める'"
+assert_decision pass "--message= で stash drop に触れる" 'git commit --message="git stash drop を止める"'
 assert_decision pass "checkout でブランチを切り替える" 'git checkout main'
 assert_decision pass "checkout -b" 'git checkout -b feature/x'
 assert_decision pass "checkout -b の名前に f を含む" 'git checkout -b fix-foo'

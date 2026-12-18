@@ -39,6 +39,11 @@ if command -v perl >/dev/null 2>&1; then
   stripped=$(printf '%s' "$cmd" |
     perl -0777 -pe 's/(<<-?\s*(["\x27]?)(\w+)\2)(.*?)^[ \t]*\3[ \t]*$/$1/msg' 2>/dev/null)
   [ -n "$stripped" ] && cmd=$stripped
+  # 引用符で囲んだコミットメッセージも実行されないので外す。「git restore の扱いを書く」
+  # のようなメッセージを、restore の呼び出しと誤認しない
+  stripped=$(printf '%s' "$cmd" |
+    perl -0777 -pe 's/(\s(?:-m|--message))(=|\s+)("(?:[^"\\]|\\.)*"|\x27[^\x27]*\x27)/$1$2MSG/g' 2>/dev/null)
+  [ -n "$stripped" ] && cmd=$stripped
 fi
 
 # grep -q は一致した時点で終わるので、パイプで渡すと前段が SIGPIPE で落ち、pipefail で
@@ -88,8 +93,8 @@ checkout_discards() { # $1=checkout の引数1回分
   for a in $1; do
     if [ "$skip" = true ]; then skip=false; continue; fi
     case "$a" in
-    -b | -B | --orphan | -t | --track) skip=true ;;
-    -*) ;;
+    -b | -B | --orphan | *[\<\>]) skip=true ;; # 値を取るオプションと、行き先が次に来るリダイレクト
+    -* | *[\<\>]* | \&*) ;; # オプションとリダイレクト（2>&1、>/dev/null）は数えない
     *) positional=$((positional + 1)) ;;
     esac
   done
@@ -154,8 +159,8 @@ fi
 # 求めるのを止める。ask ではなく deny なのは、deny の理由だけがモデルに返り、
 # 説明を書き直して再提示させられるため。ユーザに丸投げしない。
 #
-# サンドボックス内で完結するコマンドは自動許可されプロンプトが出ないので、
-# ここは実際に承認を要する経路（escape と docker の変更系）だけを対象にする。
+# サンドボックス内で完結するコマンドは auto mode の審査で通り、人への承認は出ないので、
+# ここは実際に人の承認を要する経路（escape と docker の変更系）だけを対象にする。
 needs_detail=false
 [ "$escape" = "true" ] && needs_detail=true
 has '(^|[^[:alnum:]_-])docker[[:space:]]+(exec|run|cp|rm|rmi|build|buildx|volume|network|push|kill|stop)([^[:alnum:]_-]|$)' &&

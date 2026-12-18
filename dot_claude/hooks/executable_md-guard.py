@@ -6,6 +6,8 @@
    崩れる: **前者（冒頭に立てる）**を ／ 安全: **前者**（冒頭に立てる）を
 2. ハングルの混入。
 
+見るのは編集で書き込んだ文字列（Write の content、Edit の new_string、MultiEdit の各 new_string）
+だけ。元からある行は見ないので、引用したハングルなどを勝手に直させない。
 見つけたら終了コード 2 と stderr で Claude に返し、直させる。
 コードブロックとインラインコードの中は見ない。** が奇数個の行は glob などの
 可能性があるので見ない。入力が読めないときやファイルが無いときは何もしない。
@@ -18,7 +20,7 @@ import unicodedata
 
 DELIM = re.compile(r"(?<![*\\])\*\*(?!\*)")
 INLINE_CODE = re.compile(r"`+[^`]*`+")
-FENCE = re.compile(r"^\s*(```|~~~)")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 HANGUL = re.compile(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]")
 
 
@@ -54,31 +56,58 @@ def check_line(line):
     return problems
 
 
+def edited_texts(tool_input, path):
+    """編集で書き込んだ文字列を返す。元からある行の問題で、頼まれていない箇所を直させないため。"""
+    if "content" in tool_input:
+        return [tool_input["content"]]
+    if "new_string" in tool_input:
+        return [tool_input["new_string"]]
+    if "edits" in tool_input:
+        return [e.get("new_string", "") for e in tool_input["edits"]]
+    with open(path, encoding="utf-8") as f:
+        return [f.read()]
+
+
+def check_text(text, label):
+    findings = []
+    fence = None  # 開いているフェンスの (文字, 長さ)
+    for no, raw in enumerate(text.splitlines(), 1):
+        m = FENCE.match(raw)
+        if m:
+            char, length = m.group(1)[0], len(m.group(1))
+            if fence is None:
+                fence = (char, length)
+                continue
+            # 開いたときと同じ文字で、同じ長さ以上のフェンスだけが閉じる
+            if char == fence[0] and length >= fence[1] and not raw.strip()[length:].strip():
+                fence = None
+                continue
+        if fence is not None:
+            continue
+        # インラインコードはバッククォート1文字に縮める。中の ** は見ず、
+        # 隣の ** から見た約物（`）としての扱いは残す
+        for problem in check_line(INLINE_CODE.sub("`", raw)):
+            findings.append(f"{label}:{no}: {problem}: {raw.strip()}")
+    return findings
+
+
 def main():
     try:
-        path = json.load(sys.stdin)["tool_input"]["file_path"]
+        tool_input = json.load(sys.stdin)["tool_input"]
+        path = tool_input["file_path"]
     except Exception:
         return 0
     if not path.endswith((".md", ".markdown")):
         return 0
     try:
-        with open(path, encoding="utf-8") as f:
-            lines = f.read().splitlines()
+        texts = edited_texts(tool_input, path)
     except (OSError, UnicodeDecodeError):
         return 0
 
     findings = []
-    in_fence = False
-    for no, raw in enumerate(lines, 1):
-        if FENCE.match(raw):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        # インラインコードはバッククォート1文字に縮める。中の ** は見ず、
-        # 隣の ** から見た約物（`）としての扱いは残す
-        for problem in check_line(INLINE_CODE.sub("`", raw)):
-            findings.append(f"{path}:{no}: {problem}: {raw.strip()}")
+    for i, text in enumerate(texts):
+        label = path if len(texts) == 1 else f"{path}（{i + 1}件目の編集）"
+        findings += check_text(text, label)
 
     if not findings:
         return 0
