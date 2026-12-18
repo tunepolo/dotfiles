@@ -88,15 +88,17 @@ assert_decision pass "checkout --track -b <name> <start>" 'git checkout --track 
 assert_decision pass "checkout の出力をリダイレクト" 'git checkout main 2>&1'
 assert_decision pass "checkout -b の出力を捨てる" 'git checkout -b x origin/main >/dev/null'
 assert_decision pass "リダイレクト先が空白の後" 'git checkout main > /dev/null 2>&1'
-assert_decision pass "コミットメッセージで restore に触れる" 'git commit -m "docs: git restore file の扱いを書く"'
-assert_decision pass "コミットメッセージで checkout -- に触れる" "git commit -m 'git checkout -- を止める'"
+# メッセージは外さない（引用符の解析の食い違いですり抜けないよう、誤検知に倒す）
+assert_decision deny "コミットメッセージで restore に触れると止まる" 'git commit -m "docs: git restore file の扱いを書く"'
+assert_decision deny "コミットメッセージで checkout -- に触れると止まる" "git commit -m 'git checkout -- を止める'"
+assert_decision pass "git コマンドに触れないコミットメッセージ" 'git commit -m "docs: 変更を捨てる操作の扱いを書く"'
 assert_decision deny "メッセージ内のコマンド置換は実行される" 'git commit -m "$(git restore src/a.go)"'
 assert_decision deny "メッセージ内のバッククォートも実行される" 'git commit -m "`git stash drop`"'
 assert_decision deny "外側のダブルクォート内のシングルクォートは展開される" "sh -c \"git commit -m '\$(git restore src/a.go)'\""
 assert_decision deny "引用符の入れ子で区切りを偽る" "echo \"x -m 'y\" ; git restore src/a.go ; echo \"z'\""
 assert_decision deny "シングルクォートで区切りを偽る" "echo 'x -m \"y' ; git restore src/a.go ; echo '\"'"
 assert_decision deny "パスの直後にリダイレクトを続けても捨てる操作" 'git checkout main src/a.go>out.txt'
-assert_decision pass "--message= で stash drop に触れる" 'git commit --message="git stash drop を止める"'
+assert_decision deny "--message= で stash drop に触れると止まる" 'git commit --message="git stash drop を止める"'
 assert_decision pass "checkout でブランチを切り替える" 'git checkout main'
 assert_decision pass "checkout -b" 'git checkout -b feature/x'
 assert_decision pass "checkout -b の名前に f を含む" 'git checkout -b fix-foo'
