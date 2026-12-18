@@ -39,9 +39,14 @@ if command -v perl >/dev/null 2>&1; then
   stripped=$(printf '%s' "$cmd" |
     perl -0777 -pe 's/(<<-?\s*(["\x27]?)(\w+)\2)(.*?)^[ \t]*\3[ \t]*$/$1/msg' 2>/dev/null)
   [ -n "$stripped" ] && cmd=$stripped
+  # 引用符で囲んだコミットメッセージは外さない。正規表現では引用符の入れ子や
+  # エスケープをシェルと同じには読めず、外すとすり抜けの穴になるため。
+  # メッセージで git restore などに触れると deny されるので、言い換えるか -F で渡す
 fi
 
-has() { printf '%s' "$cmd" | grep -Eq "$1"; }
+# grep -q は一致した時点で終わるので、パイプで渡すと前段が SIGPIPE で落ち、pipefail で
+# 偽になりうる。ヒアストリングで渡す
+has() { grep -Eq "$1" <<<"$cmd"; }
 
 # サブコマンドが実際に git/gh の呼び出しになっているか。`git -C path push` や
 # `$(gh auth token)` のような形も拾い、文字列として言及しただけの場合は拾わない。
@@ -62,7 +67,7 @@ git_args() {
     printf '%s' "$cmd"
   fi
 }
-in_args() { printf '%s' "$(git_args "$1")" | grep -Eq "$2"; }
+in_args() { grep -Eq "$2" <<<"$(git_args "$1")"; }
 
 # ---- deny: 取り返しがつかない操作。オプションの位置に依存しない ----
 # --force-with-lease は末尾が続くのでこの条件には当たらない
@@ -74,6 +79,44 @@ if in_args reset '(^|[[:space:]])--hard([[:space:]]|$)'; then
 fi
 if in_args clean '(^|[[:space:]])(--force|-[a-zA-Z]*f[a-zA-Z]*)([[:space:]]|$)'; then
   emit deny "git clean -f は未追跡ファイルを消すため禁止です"
+fi
+# 未コミットの変更を捨てる操作。ブランチの切り替えだけなら通す。
+# git_args は呼び出しごとに1行返すので、行ごとに判定する
+FORCE_SHORT='-[a-zA-Z]*f[a-zA-Z]*'
+checkout_discards() { # $1=checkout の引数1回分
+  local a positional=0 skip=false
+  grep -Eq "(^|[[:space:]])(--|\.|--force|${FORCE_SHORT})([[:space:]]|$)" <<<"$1" && return 0
+  # パスを指定すると -- なしでもファイルの変更を捨てる。ref とパスの2つ以上の位置引数で判断する
+  # （パス1つだけの `git checkout file` は ref と区別できず、ここでは拾えない）
+  for a in $1; do
+    if [ "$skip" = true ]; then skip=false; continue; fi
+    case "$a" in
+    # 値を取るオプションと、行き先が次の語に来るリダイレクト（> /dev/null）
+    -b | -B | --orphan | \> | \>\> | \< | [0-9]\> | [0-9]\>\> | \&\>) skip=true ;;
+    # オプションと、語の先頭から始まるリダイレクト（2>&1、>/dev/null）は数えない。
+    # a.go>out のように途中に > がある語はパスとして数える
+    -* | [\<\>]* | [0-9][\<\>]* | \&*) ;;
+    *) positional=$((positional + 1)) ;;
+    esac
+  done
+  [ "$positional" -ge 2 ]
+}
+restore_discards() { # $1=restore の引数1回分。--staged のみならステージを外すだけ
+  grep -Eq '(^|[[:space:]])(--worktree|-[a-zA-Z]*W[a-zA-Z]*)([[:space:]]|$)' <<<"$1" && return 0
+  ! grep -Eq '(^|[[:space:]])(--staged|-[a-zA-Z]*S[a-zA-Z]*)([[:space:]]|$)' <<<"$1"
+}
+while IFS= read -r args; do
+  checkout_discards "$args" &&
+    emit deny "git checkout で未コミットの変更を捨てる操作は禁止です。必要なら人手で実行してください"
+done < <(git_sub checkout && git_args checkout)
+in_args switch "(^|[[:space:]])(--force|--discard-changes|${FORCE_SHORT})([[:space:]]|$)" &&
+  emit deny "git switch で未コミットの変更を捨てる操作は禁止です。必要なら人手で実行してください"
+while IFS= read -r args; do
+  restore_discards "$args" &&
+    emit deny "git restore で作業ツリーの変更を捨てる操作は禁止です。ステージを外すだけなら --staged を使ってください"
+done < <(git_sub restore && git_args restore)
+if in_args stash '^[[:space:]]*(drop|clear)([^[:alnum:]_-]|$)'; then
+  emit deny "git stash drop/clear は退避した変更を消すため禁止です"
 fi
 if git_sub filter-repo || git_sub filter-branch; then
   emit deny "履歴の書き換えは禁止です"
@@ -117,8 +160,8 @@ fi
 # 求めるのを止める。ask ではなく deny なのは、deny の理由だけがモデルに返り、
 # 説明を書き直して再提示させられるため。ユーザに丸投げしない。
 #
-# サンドボックス内で完結するコマンドは自動許可されプロンプトが出ないので、
-# ここは実際に承認を要する経路（escape と docker の変更系）だけを対象にする。
+# サンドボックス内で完結するコマンドは auto mode の審査で通り、人への承認は出ないので、
+# ここは実際に人の承認を要する経路（escape と docker の変更系）だけを対象にする。
 needs_detail=false
 [ "$escape" = "true" ] && needs_detail=true
 has '(^|[^[:alnum:]_-])docker[[:space:]]+(exec|run|cp|rm|rmi|build|buildx|volume|network|push|kill|stop)([^[:alnum:]_-]|$)' &&
