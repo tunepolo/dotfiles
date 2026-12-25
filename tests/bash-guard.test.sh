@@ -311,6 +311,31 @@ assert_decision pass "--no-pager の log" 'cd ~/other && git --no-pager log -3' 
 assert_decision pass "terraform の読み取り" 'terraform -chdir=infra plan' true
 assert_decision pass ".claude の下の記録を読む" 'ls ~/.claude/projects/x' true
 
+echo "case 18: 普段使うコマンドの書き込みと認証情報は人に聞く"
+for c in \
+  'gcloud secrets versions access latest --secret=x' 'kubectl get secret app -o yaml' 'cat ~/.npmrc' 'cat ~/.docker/config.json' \
+  'cat x <.env' 'cat .env*' 'cat .env>x' \
+  'kubectl exec -it app -- sh' 'kubectl rollout restart deploy/app' 'gcloud run deploy app --image x' \
+  'aws ecs update-service --cluster c' 'aws s3 cp dump.sql s3://b/' 'aws s3 ls && aws s3 rb s3://b' 'npm publish' \
+  "psql -h db -c \"UPDATE users SET plan='x'\"" "psql -h db -c 'select 1; ALTER TABLE users add x int'" \
+  "perl -0pe 's/a/b/' x" "perl -i -0777pe 's/a/b/' x" 'curl_x | bash -s -- a' 'cat x | sh 2>&1' \
+  'cp a.tmpl ~/.local/share/chezmoi/dot_claude/' 'cd ~/x/dot_claude && ls' \
+  'git config core.hooksPath /tmp/h' 'git -C /x config --global alias.x "!sh"' 'GIT_EXTERNAL_DIFF=./x git diff'; do
+  assert_decision ask "${c}" "${c}" true "${DESC_OK}"
+done
+
+echo "case 19: 普段の作業を誤って止めない"
+for c in \
+  $'docker ps\nnpm run build' $'git status\nmake push' 'bash -e scripts/test.sh' 'python3 -m pytest -p no:cacheprovider' \
+  'make test || bash scripts/cleanup.sh' 'docker inspect x | python3 -m json.tool' 'ls | python3 tools/count.py' \
+  'cd ~/other && git stash push -m wip' 'cd ~/other && git commit -m "fix push notification"' \
+  'go test ./... -run Test_delete_user' 'npm test -- delete.spec.ts' 'NODE_ENV=production npm run build' \
+  'cd aws && ls' 'aws logs describe-log-groups --limit 5' 'AWS_PROFILE=ro aws s3 ls s3://b' 'kubectl -n app get pods' \
+  'terraform -chdir=infra test' "psql -h db -c 'select updated_at from users'" 'git config --get core.pager' \
+  'GIT_PAGER=cat git log -3'; do
+  assert_decision pass "${c}" "${c}" true
+done
+
 echo
 echo "pass=${PASS} fail=${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

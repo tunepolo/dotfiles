@@ -171,7 +171,9 @@ HERDR_READ+="|hc wait$T( --children (any|all)| --timeout [0-9]+| --json)*|herdr-
 # escape をすべて人に聞くと1日140件ほどになり、危ないものが埋もれる。ここに当たるものだけ
 # 人に聞き、残りは auto mode の自動審査に任せる。文字列で見分けるので、ファイルに書いた
 # スクリプトの中身や変数に入れたコマンド名は拾えない。迷う形は人に聞く側へ倒す
-flat=${cmd//$'\n'/ }
+# 行末の \ による継続だけをつなぎ、ほかの改行は区切りとして扱う
+flat=${cmd//$'\\\n'/ }
+flat=${flat//$'\n'/;}
 risk=""
 # 呼び出しのたびに走るので、grep を起動せず bash の中で照合する
 risky() { [[ "${3-$flat}" =~ $2 ]] && risk="${risk:+${risk}・}$1"; }
@@ -179,32 +181,44 @@ risky() { [[ "${3-$flat}" =~ $2 ]] && risk="${risk:+${risk}・}$1"; }
 GIT_EXEC="(^|[[:space:]])(--upload-pack|--receive-pack|--exec-path)(=|[[:space:]]|$)|(^|[[:space:]])(GIT_SSH_COMMAND=|GIT_CONFIG_[A-Za-z_]*=)|(^|[^[:alnum:]_-])git${GIT_OPTS}[[:space:]]+-c([[:space:]]|=)"
 B='(^|[^[:alnum:]_-])'
 E='([^[:alnum:]_-]|$)'
-INTERP='(python[0-9.]*|node|deno|bun|ruby|perl|php|osascript|bash|sh|zsh)'
-CRED="direnv([[:space:]]|$)|\.envrc|(^|[=:/[:space:]\"'])\.env([._][[:alnum:]_.-]*)?([[:space:]\"';|&)]|$)"
-CRED+="|\.(ssh|aws|kube|azure)([^[:alnum:]_-]|$)|\.config/(gh|gcloud)|\.netrc"
+CRED="direnv([[:space:]]|$)|\.envrc|(^|[=:/<(@[:space:]\"'])\.env([._][[:alnum:]_.-]*)?([[:space:]\"';|&)<>*:,]|$)"
+CRED+="|\.(ssh|aws|kube|azure|gnupg|npmrc|netrc)([^[:alnum:]_-]|$)|\.config/(gh|gcloud)|\.docker/config"
 CRED+="|[[:alnum:]_*-]\.(pem|key)([^[:alnum:]_-]|$)|credentials\.(json|ya?ml|db)|(^|[=:/[:space:]\"'])secrets/"
 CRED+="|gh[[:space:]]+auth[[:space:]]+token|security[[:space:]]+find-(generic|internet)-password|(^|[[:space:]])op[[:space:]]+(read|item|inject)"
-CRED+="|gcloud[^;|&]*[[:space:]]print-(access|identity)-token|secretsmanager|get-parameter|get-session-token|assume-role|get-login-password"
+CRED+="|gcloud[^;|&]*[[:space:]](print-(access|identity)-token|secrets)|kubectl[^;|&]*[[:space:]]secrets?([^[:alnum:]_-]|$)|secretsmanager|get-parameter|get-session-token|assume-role|get-login-password"
 if [ "$escape" = "true" ]; then
   shopt -s nocasematch
   risky "認証情報" "$CRED"
-  risky "削除" "${B}(rm|rmdir|unlink|shred|trash)${E}|(^|[^[:alnum:]])(delete|destroy|drop|truncate)([^[:alnum:]]|$)|${B}git[^;|&]*[[:space:]](worktree[[:space:]]+remove|(branch|tag)[[:space:]]([^;|&]*[[:space:]])?-[a-z]*d([[:space:]]|$))"
-  risky "インフラの変更" "${B}(terraform|tofu|kubectl|helm)[[:space:]]([^;|&]*[[:space:]])?(apply|import|replace|patch|scale|edit|install|upgrade|rollback)${E}"
-  risky "本番" "(^|[^a-z])(prod|production)([^a-z]|$)"
+  risky "削除" "${B}(rm|rmdir|unlink|shred|truncate|trash)${E}|[[:space:]]--?delete${E}|${B}git[^;|&]*[[:space:]](worktree[[:space:]]+remove|(branch|tag)[[:space:]]([^;|&]*[[:space:]])?-[a-z]*d([[:space:]]|$))"
+  # クラウドの CLI は動詞が多く書き込みを数え上げられないので、読み取りを取り除いて残れば聞く
+  CLOUD='(aws|gcloud|gsutil|bq|kubectl|helm|terraform|tofu)'
+  READS='(ls|list|describe|get|batch-get|head|tail|filter|lookup|search|logs|read|show|diff|top|explain|status|version|plan|validate|fmt|output|test|init|template|lint|stat|cat|wait|start-query)'
+  cloud_rest=""
+  [[ "$flat" =~ ${B}${CLOUD}[[:space:]] ]] &&
+    cloud_rest=$(sed -E "s/${CLOUD}([[:space:]][^;|&]*)?[[:space:]]${READS}(-[a-z-]+)?([[:space:];|&)]|$)/ /g" <<<"$flat")
+  risky "インフラの変更" "${B}${CLOUD}[[:space:]]+[^;|&[:space:]]" "$cloud_rest"
+  risky "パッケージの公開" "${B}(npm|pnpm|yarn|cargo|gem|twine)[[:space:]]([^;|&]*[[:space:]])?(publish|upload|push)${E}"
+  risky "データベースの変更" "${B}(psql|mysql|mariadb|sqlite3)[[:space:]].*(^|[^[:alnum:]_])(update|insert|alter|grant|revoke|create|merge|delete|drop|truncate|replace)[[:space:]]"
+  risky "本番" "(^|[^a-z])(prod|production)([^a-z]|$)" "${flat//NODE_ENV=production/}"
   risky "docker の変更" "${B}docker(-compose)?[[:space:]]([^;|&]*[[:space:]])?(exec|run|create|cp|rm|rmi|build|buildx|push|kill|stop|start|up|down|restart|volume|network|system|prune)${E}"
   risky "herdr の操作" "${B}(hc|herdr|herdr-app)${E}"
   # gh は読み取りの呼び出しを取り除き、それでも残れば書き込みとみなす
   gh_rest=$flat
   [[ "$flat" == *gh* ]] && gh_rest=$(sed -E 's/gh[[:space:]]+(pr|issue|run|repo|release)[[:space:]]+(view|list|diff|checks|status|watch)//g' <<<"$flat")
-  risky "push・GitHub への書き込み" "${B}git[^;|&]*[[:space:]]push${E}|${B}gh[[:space:]]" "$gh_rest"
+  risky "push・GitHub への書き込み" "${B}git${GIT_OPTS}[[:space:]]+push${E}|${B}gh[[:space:]]" "$gh_rest"
   risky "外部との通信" "${B}(curl|wget|ssh|scp|sftp|rsync|nc|ncat|telnet)${E}"
   # オプションは値を取ることがある（bash -euo pipefail -c）。パイプの先はパスや env の前置きも見る
-  opts="([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*"
-  risky "スクリプトの直接実行" "<<|${B}eval${E}|${B}${INTERP}[\"']?${opts}[[:space:]]*(<|[[:space:]](-[a-z]*[cerp]([^a-z]|$)|-c[^[:space:]]|--(eval|print)|-([[:space:]]|$)))|\|&?[[:space:]]*((env|xargs|nohup|time|command|exec)[[:space:]]([^;|&]*[[:space:]])?)?([^[:space:];|&]*/)?${INTERP}([^[:alnum:]_.-]|$)"
-  risky "許可の設定の変更" "\.claude/?([^/[:alnum:]_-]|$)|[._]claude/(settings|hooks)|${B}chezmoi[^;|&]*[[:space:]](apply|update|init|forget)${E}"
+  # python3 -m <モジュール> から後ろは、モジュールへの引数なので見ない
+  SHPY='(bash|sh|zsh|python[0-9.]*)'
+  EVAL='(node|deno|bun|ruby|perl|php|osascript)'
+  opts="[\"']?([[:space:]]+-[^m[:space:]][^[:space:]]*([[:space:]]+[^-[:space:]][^[:space:]]*)?)*"
+  risky "スクリプトの直接実行" "<<|${B}eval${E}|${B}${SHPY}${opts}[[:space:]]+(-[a-z0-9]*c([^a-z]|$)|-c[^[:space:]])|${B}${EVAL}${opts}[[:space:]]+(-[a-z0-9]*[epr]([^a-z]|$)|--(eval|print))|${B}(${SHPY}|${EVAL})${opts}[[:space:]]*(<|[[:space:]]-([[:space:]]|$))|(^|[^|])\|&?[[:space:]]*((env|xargs|nohup|time|command|exec)[[:space:]]([^;|&]*[[:space:]])?)?([^[:space:];|&]*/)?(${SHPY}|${EVAL})([[:space:]]+-[^m[:space:]][^[:space:]]*)*([[:space:]]+-s[[:space:]]|[[:space:]]*([0-9]?[<>]|[;&|)\"']|$))"
+  risky "許可の設定の変更" "[._]claude/?([^/[:alnum:]_-]|$)|[._]claude/(settings|hooks)|${B}chezmoi[^;|&]*[[:space:]](apply|update|init|forget)${E}"
+  risky "git の設定の変更" "${B}git${GIT_OPTS}[[:space:]]+config[[:space:]]([^;|&]*[[:space:]])?(core\.(hookspath|pager|sshcommand|fsmonitor|editor|askpass|gitproxy)|(alias|filter|diff|merge|credential|include|includeif|pager|sequence|gpg|url)\.[^[:space:]]+)[[:space:]]+[^;|&<>[:space:]]"
   shopt -u nocasematch
   # -C と -c を区別するので、大文字と小文字を分ける設定に戻してから見る
-  risky "git の実行経路の差し替え" "$GIT_EXEC"
+  risky "git の実行経路の差し替え" "$GIT_EXEC|(^|[[:space:];&|(])GIT_(SSH|PAGER|EDITOR|SEQUENCE_EDITOR|EXTERNAL_DIFF|EXEC_PATH|ASKPASS|PROXY_COMMAND)=" \
+    "$(sed -E 's/GIT_(PAGER=cat|EDITOR=true)([[:space:]]|$)/ /g' <<<"$flat")"
 fi
 
 # ---- deny: 承認を求める前に説明を書かせる ----
