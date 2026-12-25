@@ -154,6 +154,12 @@ if [ "$escape" = "true" ] && [ -n "$project" ] && { git_sub '[a-z-]+' || gh_sub 
   fi
 fi
 
+# ---- pass: herdr の見るだけの操作 ----
+# 通信口がサンドボックスの外にあり escape が必須だが、画面や一覧を読むだけで何も変えない。
+# 連結・置換・リダイレクトや別マシン（machine/t7）を含まない、単独の呼び出しに限る
+HERDR_READ='^(hc (read|wait|get|ls)( [A-Za-z0-9_.=:-]+)*|herdr-app ls)$'
+[[ "$cmd" =~ $HERDR_READ ]] && exit 0
+
 # ---- deny: 承認を求める前に説明を書かせる ----
 # 承認プロンプトに出るのは description だけで、ヒアドキュメントで渡す長い
 # スクリプトはユーザが読んで判断できる形になっていない。説明が薄いまま承認を

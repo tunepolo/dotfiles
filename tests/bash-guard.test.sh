@@ -239,6 +239,30 @@ assert_warning warn "gh auth token" 'GH_TOKEN=$(gh auth token) zizmor .'
 assert_warning plain "通常のテスト" 'go test ./...'
 assert_warning plain "名前に .env を含むだけのファイル" 'cat docs/README.env.md'
 
+# 単独で実行したときだけ通す。後ろに処理を足せる形は今までどおり承認を求める
+echo "case 14: herdr の見るだけの操作は escape でも素通りする"
+assert_decision pass "hc read" 'hc read t7 --lines 200' true
+assert_decision pass "hc wait" 'hc wait --children any --timeout 600' true
+assert_decision pass "hc get" 'hc get t7 --json' true
+assert_decision pass "hc ls" 'hc ls' true
+assert_decision pass "herdr-app ls" 'herdr-app ls' true
+assert_decision ask "hc send" 'hc send t7 yes' true "${DESC_OK}"
+assert_decision ask "hc keys" 'hc keys t7 enter' true "${DESC_OK}"
+assert_decision ask "hc kill" 'hc kill t7' true "${DESC_OK}"
+assert_decision ask "hc run" 'hc run claude' true "${DESC_OK}"
+assert_decision ask "herdr-app do" 'herdr-app do tab.close' true "${DESC_OK}"
+assert_decision ask "前方一致だけの別コマンド" 'hc readx t7' true "${DESC_OK}"
+assert_decision ask "別の場所の hc" './hc read t7' true "${DESC_OK}"
+assert_decision ask "環境変数の前置き" 'PATH=/tmp/x hc read t7' true "${DESC_OK}"
+assert_decision ask "別のマシンへの接続" 'hc read box/t7' true "${DESC_OK}"
+assert_decision ask "; で連結" 'hc read t7; rm -rf x' true "${DESC_OK}"
+assert_decision ask "&& で連結" 'hc ls && hc kill t7' true "${DESC_OK}"
+assert_decision ask "パイプ" 'hc read t7 | sh' true "${DESC_OK}"
+assert_decision ask "コマンド置換" 'hc read $(hc kill t7)' true "${DESC_OK}"
+assert_decision ask "リダイレクト" 'hc read t7 > x.sh' true "${DESC_OK}"
+assert_decision ask "改行で連結" $'hc read t7\nhc kill t7' true "${DESC_OK}"
+assert_decision ask "ヒアドキュメント" $'hc read t7 <<EOF\n$(hc kill t7)\nEOF' true "${DESC_OK}"
+
 echo
 echo "pass=${PASS} fail=${FAIL}"
 [[ "${FAIL}" -eq 0 ]]
