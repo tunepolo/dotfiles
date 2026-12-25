@@ -171,9 +171,6 @@ HERDR_READ+="|hc wait$T( --children (any|all)| --timeout [0-9]+| --json)*|herdr-
 # escape をすべて人に聞くと1日140件ほどになり、危ないものが埋もれる。ここに当たるものだけ
 # 人に聞き、残りは auto mode の自動審査に任せる。文字列で見分けるので、ファイルに書いた
 # スクリプトの中身や変数に入れたコマンド名は拾えない。迷う形は人に聞く側へ倒す
-# 行末の \ による継続だけをつなぎ、ほかの改行は区切りとして扱う
-flat=${cmd//$'\\\n'/ }
-flat=${flat//$'\n'/;}
 risk=""
 # 呼び出しのたびに走るので、grep を起動せず bash の中で照合する
 risky() { [[ "${3-$flat}" =~ $2 ]] && risk="${risk:+${risk}・}$1"; }
@@ -187,6 +184,9 @@ CRED+="|[[:alnum:]_*-]\.(pem|key)([^[:alnum:]_-]|$)|credentials\.(json|ya?ml|db)
 CRED+="|gh[[:space:]]+auth[[:space:]]+token|security[[:space:]]+find-(generic|internet)-password|(^|[[:space:]])op[[:space:]]+(read|item|inject)"
 CRED+="|gcloud[^;|&]*[[:space:]](print-(access|identity)-token|secrets)|kubectl[^;|&]*[[:space:]]secrets?([^[:alnum:]_-]|$)|secretsmanager|get-parameter|get-session-token|assume-role|get-login-password"
 if [ "$escape" = "true" ]; then
+  # 行末の \ による継続だけをつなぎ、ほかの改行は区切りとして扱う。
+  # macOS 標準の bash 3.2 は長い文字列の ${x//a/b} が極端に遅いので awk に任せる
+  flat=$(awk 'NR > 1 { printf "%s", sep } { sep = sub(/\\$/, "") ? " " : ";"; printf "%s", $0 }' <<<"$cmd")
   shopt -s nocasematch
   risky "認証情報" "$CRED"
   risky "削除" "${B}(rm|rmdir|unlink|shred|truncate|trash)${E}|[[:space:]]--?delete${E}|${B}git[^;|&]*[[:space:]](worktree[[:space:]]+remove|(branch|tag)[[:space:]]([^;|&]*[[:space:]])?-[a-z]*d([[:space:]]|$))"
@@ -196,10 +196,14 @@ if [ "$escape" = "true" ]; then
   cloud_rest=""
   [[ "$flat" =~ ${B}${CLOUD}[[:space:]] ]] &&
     cloud_rest=$(sed -E "s/${CLOUD}([[:space:]][^;|&]*)?[[:space:]]${READS}(-[a-z-]+)?([[:space:];|&)]|$)/ /g" <<<"$flat")
+  # -n test のように引数が読み取りの語と重なることがあるので、書き込みの動詞があれば先に聞く側へ倒す
+  WRITES='(apply|create|delete|destroy|patch|replace|edit|set|scale|rollout|drain|cordon|taint|label|annotate|exec|run|install|uninstall|upgrade|rollback|import|deploy|update|put|cp|mv|rm|rb|mb|sync)'
+  [[ -n "$cloud_rest" && "$flat" =~ ${B}${CLOUD}[[:space:]]([^\;\|\&]*[[:space:]])?${WRITES}(-[a-z-]+)?([[:space:]\;\|\&\)]|$) ]] && cloud_rest=$flat
   risky "インフラの変更" "${B}${CLOUD}[[:space:]]+[^;|&[:space:]]" "$cloud_rest"
   risky "パッケージの公開" "${B}(npm|pnpm|yarn|cargo|gem|twine)[[:space:]]([^;|&]*[[:space:]])?(publish|upload|push)${E}"
   risky "データベースの変更" "${B}(psql|mysql|mariadb|sqlite3)[[:space:]].*(^|[^[:alnum:]_])(update|insert|alter|grant|revoke|create|merge|delete|drop|truncate|replace)[[:space:]]"
-  risky "本番" "(^|[^a-z])(prod|production)([^a-z]|$)" "${flat//NODE_ENV=production/}"
+  # shellcheck disable=SC2001 # 上の awk と同じ理由で ${x//a/b} を避ける
+  risky "本番" "(^|[^a-z])(prod|production)([^a-z]|$)" "$(sed 's/NODE_ENV=production//g' <<<"$flat")"
   risky "docker の変更" "${B}docker(-compose)?[[:space:]]([^;|&]*[[:space:]])?(exec|run|create|cp|rm|rmi|build|buildx|push|kill|stop|start|up|down|restart|volume|network|system|prune)${E}"
   risky "herdr の操作" "${B}(hc|herdr|herdr-app)${E}"
   # gh は読み取りの呼び出しを取り除き、それでも残れば書き込みとみなす

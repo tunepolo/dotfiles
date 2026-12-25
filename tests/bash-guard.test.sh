@@ -336,6 +336,25 @@ for c in \
   assert_decision pass "${c}" "${c}" true
 done
 
+echo "case 20: 引数が読み取りの語と重なっても、書き込みは人に聞く"
+for c in 'kubectl -n test delete pod foo' 'kubectl apply -f x.yaml -n test' 'helm upgrade app ./chart -n test' \
+  'kubectl exec pod -- cat x' 'aws s3 cp a s3://b --profile test'; do
+  assert_decision ask "${c}" "${c}" true "${DESC_OK}"
+done
+
+echo "case 21: 長いコマンドでも、フックの制限時間（10秒）に収まる"
+LONG="$(for i in $(seq 1 1000); do echo "echo これは長いコマンドの ${i} 行目です NODE_ENV=production"; done)"
+SECONDS=0
+assert_decision pass "1000行・サンドボックス内" "${LONG}"
+assert_decision ask "1000行・末尾の削除" "${LONG}"$'\nrm -r x' true "${DESC_OK}"
+if [[ "${SECONDS}" -lt 10 ]]; then
+  echo "  ok: 2回で ${SECONDS} 秒"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: 2回で ${SECONDS} 秒かかった"
+  FAIL=$((FAIL + 1))
+fi
+
 echo
 echo "pass=${PASS} fail=${FAIL}"
 [[ "${FAIL}" -eq 0 ]]
