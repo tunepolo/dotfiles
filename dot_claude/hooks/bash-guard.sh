@@ -7,7 +7,7 @@
 # `Bash(git push --force *)` rule), so the real gate lives here.
 #
 #   deny — irreversible history/worktree destruction
-#   ask  — sandbox escapes, credential reads, write-mode API calls
+#   ask  — risky sandbox escapes,
 #
 # Fails closed: if the payload cannot be parsed, ask.
 
@@ -50,7 +50,10 @@ has() { grep -Eq "$1" <<<"$cmd"; }
 
 # サブコマンドが実際に git/gh の呼び出しになっているか。`git -C path push` や
 # `$(gh auth token)` のような形も拾い、文字列として言及しただけの場合は拾わない。
-git_sub() { has "(^|[^[:alnum:]_-])git([[:space:]]+(-C|-c)[[:space:]]+[^[:space:]]+)*[[:space:]]+$1([^[:alnum:]_-]|$)"; }
+# git とサブコマンドの間には、-C <path> や --git-dir=<path>、--no-pager などが入りうる
+WORD="([^[:space:]\"']|\"[^\"]*\"|'[^']*')+"
+GIT_OPTS="([[:space:]]+(-[Cc]|--(git-dir|work-tree|namespace))[[:space:]]+${WORD}|[[:space:]]+-${WORD})*"
+git_sub() { has "(^|[^[:alnum:]_-])git${GIT_OPTS}[[:space:]]+$1([^[:alnum:]_-]|$)"; }
 gh_sub() { has "(^|[^[:alnum:]_-])gh[[:space:]]+$1([^[:alnum:]_-]|$)"; }
 
 # 指定した git サブコマンドの「引数部分だけ」を取り出す。区切り（; | & 改行）で
@@ -62,7 +65,9 @@ git_args() {
   if [ "$PERL_OK" = true ]; then
     printf '%s' "$cmd" | SUB="$1" perl -0777 -ne '
       my $s = quotemeta($ENV{SUB});
-      while (/(?:^|[^\w-])git(?:\s+-[cC]\s+\S+)*\s+$s(?![\w-])([^\n;|&]*)/g) { print "$1\n" }'
+      my $w = qr/(?:[^\s"\x27]|"[^"]*"|\x27[^\x27]*\x27)+/;
+      my $o = qr/(?:\s+(?:-[cC]|--(?:git-dir|work-tree|namespace))\s+$w|\s+-$w)*/;
+      while (/(?:^|[^\w-])git$o\s+$s(?![\w-])([^\n;|&]*)/g) { print "$1\n" }'
   else
     printf '%s' "$cmd"
   fi
@@ -154,6 +159,72 @@ if [ "$escape" = "true" ] && [ -n "$project" ] && { git_sub '[a-z-]+' || gh_sub 
   fi
 fi
 
+# ---- pass: herdr の見るだけの操作 ----
+# 通信口がサンドボックスの外にあり escape が必須だが、画面や一覧を読むだけで何も変えない。
+# 知っている引数だけの単独の呼び出しに限り、連結・置換・別マシン（machine/t7）は通さない
+T='( [A-Za-z0-9_][A-Za-z0-9_-]*)?'
+HERDR_READ="^(hc read$T( --lines [0-9]+| --json)*|hc get$T( --json)*|hc ls( --all| --json| --table)*"
+HERDR_READ+="|hc wait$T( --children (any|all)| --timeout [0-9]+| --json)*|herdr-app ls)\$"
+[[ "$cmd" =~ $HERDR_READ ]] && exit 0
+
+# ---- 人に聞く escape の見分け ----
+# escape をすべて人に聞くと1日140件ほどになり、危ないものが埋もれる。ここに当たるものだけ
+# 人に聞き、残りは auto mode の自動審査に任せる。文字列で見分けるので、ファイルに書いた
+# スクリプトの中身や変数に入れたコマンド名は拾えない。迷う形は人に聞く側へ倒す
+risk=""
+# 呼び出しのたびに走るので、grep を起動せず bash の中で照合する
+risky() { [[ "${3-$flat}" =~ $2 ]] && risk="${risk:+${risk}・}$1"; }
+# `git -c` は任意コマンドを仕込めるので聞く。`git -C` は作業ディレクトリを変えるだけなので通す
+GIT_EXEC="(^|[[:space:]])(--upload-pack|--receive-pack|--exec-path)(=|[[:space:]]|$)|(^|[[:space:]])(GIT_SSH_COMMAND=|GIT_CONFIG_[A-Za-z_]*=)|(^|[^[:alnum:]_-])git${GIT_OPTS}[[:space:]]+-c([[:space:]]|=)"
+B='(^|[^[:alnum:]_-])'
+E='([^[:alnum:]_-]|$)'
+CRED="direnv([[:space:]]|$)|\.envrc|(^|[=:/<(@[:space:]\"'])\.env([._][[:alnum:]_.-]*)?([[:space:]\"';|&)<>*:,]|$)"
+CRED+="|\.(ssh|aws|kube|azure|gnupg|npmrc|netrc)([^[:alnum:]_-]|$)|\.config/(gh|gcloud)|\.docker/config"
+CRED+="|[[:alnum:]_*-]\.(pem|key)([^[:alnum:]_-]|$)|credentials\.(json|ya?ml|db)|(^|[=:/[:space:]\"'])secrets/"
+CRED+="|gh[[:space:]]+auth[[:space:]]+token|security[[:space:]]+find-(generic|internet)-password|(^|[[:space:]])op[[:space:]]+(read|item|inject)"
+CRED+="|gcloud[^;|&]*[[:space:]](print-(access|identity)-token|secrets)|kubectl[^;|&]*[[:space:]]secrets?([^[:alnum:]_-]|$)|secretsmanager|get-parameter|get-session-token|assume-role|get-login-password"
+if [ "$escape" = "true" ]; then
+  # 行末の \ による継続だけをつなぎ、ほかの改行は区切りとして扱う。
+  # macOS 標準の bash 3.2 は長い文字列の ${x//a/b} が極端に遅いので awk に任せる
+  flat=$(awk 'NR > 1 { printf "%s", sep } { sep = sub(/\\$/, "") ? " " : ";"; printf "%s", $0 }' <<<"$cmd")
+  shopt -s nocasematch
+  risky "認証情報" "$CRED"
+  risky "削除" "${B}(rm|rmdir|unlink|shred|truncate|trash)${E}|[[:space:]]--?delete${E}|${B}git[^;|&]*[[:space:]](worktree[[:space:]]+remove|(branch|tag)[[:space:]]([^;|&]*[[:space:]])?-[a-z]*d([[:space:]]|$))"
+  # クラウドの CLI は動詞が多く書き込みを数え上げられないので、読み取りを取り除いて残れば聞く
+  CLOUD='(aws|gcloud|gsutil|bq|kubectl|helm|terraform|tofu)'
+  READS='(ls|list|describe|get|batch-get|head|tail|filter|lookup|search|logs|read|show|diff|top|explain|status|version|plan|validate|fmt|output|test|init|template|lint|stat|cat|wait|start-query)'
+  cloud_rest=""
+  [[ "$flat" =~ ${B}${CLOUD}[[:space:]] ]] &&
+    cloud_rest=$(sed -E "s/${CLOUD}([[:space:]][^;|&]*)?[[:space:]]${READS}(-[a-z-]+)?([[:space:];|&)]|$)/ /g" <<<"$flat")
+  # -n test のように引数が読み取りの語と重なることがあるので、書き込みの動詞があれば先に聞く側へ倒す
+  WRITES='(apply|create|delete|destroy|patch|replace|edit|set|scale|rollout|drain|cordon|taint|label|annotate|exec|run|install|uninstall|upgrade|rollback|import|deploy|update|put|cp|mv|rm|rb|mb|sync)'
+  [[ -n "$cloud_rest" && "$flat" =~ ${B}${CLOUD}[[:space:]]([^\;\|\&]*[[:space:]])?${WRITES}(-[a-z-]+)?([[:space:]\;\|\&\)]|$) ]] && cloud_rest=$flat
+  risky "インフラの変更" "${B}${CLOUD}[[:space:]]+[^;|&[:space:]]" "$cloud_rest"
+  risky "パッケージの公開" "${B}(npm|pnpm|yarn|cargo|gem|twine)[[:space:]]([^;|&]*[[:space:]])?(publish|upload|push)${E}"
+  risky "データベースの変更" "${B}(psql|mysql|mariadb|sqlite3)[[:space:]].*(^|[^[:alnum:]_])(update|insert|alter|grant|revoke|create|merge|delete|drop|truncate|replace)[[:space:]]"
+  # shellcheck disable=SC2001 # 上の awk と同じ理由で ${x//a/b} を避ける
+  risky "本番" "(^|[^a-z])(prod|production)([^a-z]|$)" "$(sed 's/NODE_ENV=production//g' <<<"$flat")"
+  risky "docker の変更" "${B}docker(-compose)?[[:space:]]([^;|&]*[[:space:]])?(exec|run|create|cp|rm|rmi|build|buildx|push|kill|stop|start|up|down|restart|volume|network|system|prune)${E}"
+  risky "herdr の操作" "${B}(hc|herdr|herdr-app)${E}"
+  # gh は読み取りの呼び出しを取り除き、それでも残れば書き込みとみなす
+  gh_rest=$flat
+  [[ "$flat" == *gh* ]] && gh_rest=$(sed -E 's/gh[[:space:]]+(pr|issue|run|repo|release)[[:space:]]+(view|list|diff|checks|status|watch)//g' <<<"$flat")
+  risky "push・GitHub への書き込み" "${B}git${GIT_OPTS}[[:space:]]+push${E}|${B}gh[[:space:]]" "$gh_rest"
+  risky "外部との通信" "${B}(curl|wget|ssh|scp|sftp|rsync|nc|ncat|telnet)${E}"
+  # オプションは値を取ることがある（bash -euo pipefail -c）。パイプの先はパスや env の前置きも見る
+  # python3 -m <モジュール> から後ろは、モジュールへの引数なので見ない
+  SHPY='(bash|sh|zsh|python[0-9.]*)'
+  EVAL='(node|deno|bun|ruby|perl|php|osascript)'
+  opts="[\"']?([[:space:]]+-[^m[:space:]][^[:space:]]*([[:space:]]+[^-[:space:]][^[:space:]]*)?)*"
+  risky "スクリプトの直接実行" "<<|${B}eval${E}|${B}${SHPY}${opts}[[:space:]]+(-[a-z0-9]*c([^a-z]|$)|-c[^[:space:]])|${B}${EVAL}${opts}[[:space:]]+(-[a-z0-9]*[epr]([^a-z]|$)|--(eval|print))|${B}(${SHPY}|${EVAL})${opts}[[:space:]]*(<|[[:space:]]-([[:space:]]|$))|(^|[^|])\|&?[[:space:]]*((env|xargs|nohup|time|command|exec)[[:space:]]([^;|&]*[[:space:]])?)?([^[:space:];|&]*/)?(${SHPY}|${EVAL})([[:space:]]+-[^m[:space:]][^[:space:]]*)*([[:space:]]+-s[[:space:]]|[[:space:]]*([0-9]?[<>]|[;&|)\"']|$))"
+  risky "許可の設定の変更" "[._]claude/?([^/[:alnum:]_-]|$)|[._]claude/(settings|hooks)|${B}chezmoi[^;|&]*[[:space:]](apply|update|init|forget)${E}"
+  risky "git の設定の変更" "${B}git${GIT_OPTS}[[:space:]]+config[[:space:]]([^;|&]*[[:space:]])?(core\.(hookspath|pager|sshcommand|fsmonitor|editor|askpass|gitproxy)|(alias|filter|diff|merge|credential|include|includeif|pager|sequence|gpg|url)\.[^[:space:]]+)[[:space:]]+[^;|&<>[:space:]]"
+  shopt -u nocasematch
+  # -C と -c を区別するので、大文字と小文字を分ける設定に戻してから見る
+  risky "git の実行経路の差し替え" "$GIT_EXEC|(^|[[:space:];&|(])GIT_(SSH|PAGER|EDITOR|SEQUENCE_EDITOR|EXTERNAL_DIFF|EXEC_PATH|ASKPASS|PROXY_COMMAND)=" \
+    "$(sed -E 's/GIT_(PAGER=cat|EDITOR=true)([[:space:]]|$)/ /g' <<<"$flat")"
+fi
+
 # ---- deny: 承認を求める前に説明を書かせる ----
 # 承認プロンプトに出るのは description だけで、ヒアドキュメントで渡す長い
 # スクリプトはユーザが読んで判断できる形になっていない。説明が薄いまま承認を
@@ -161,9 +232,9 @@ fi
 # 説明を書き直して再提示させられるため。ユーザに丸投げしない。
 #
 # サンドボックス内で完結するコマンドは auto mode の審査で通り、人への承認は出ないので、
-# ここは実際に人の承認を要する経路（escape と docker の変更系）だけを対象にする。
+# ここは実際に人の承認を要する経路（人に聞く escape と docker の変更系）だけを対象にする。
 needs_detail=false
-[ "$escape" = "true" ] && needs_detail=true
+[ -n "$risk" ] && needs_detail=true
 has '(^|[^[:alnum:]_-])docker[[:space:]]+(exec|run|cp|rm|rmi|build|buildx|volume|network|push|kill|stop)([^[:alnum:]_-]|$)' &&
   needs_detail=true
 has '(^|[^[:alnum:]_-])docker[[:space:]]+compose[[:space:]]+([a-z-]+[[:space:]]+)*(up|down|exec|run|restart|rm|kill|stop)([^[:alnum:]_-]|$)' &&
@@ -174,13 +245,12 @@ if [ "$needs_detail" = true ] && [ "${#desc}" -lt 80 ]; then
   emit deny "承認が必要なコマンドですが description が短すぎて可否を判断できません（${#desc} バイト）。日本語で「目的／副作用（書き込むパス・触る DB とテーブル・接続先ホスト・削除や上書きの有無）／元に戻せるか／サンドボックス外で実行する理由」を書いた description を付けて再提示してください。ヒアドキュメントの中身も description 側で説明してください"
 fi
 
-# ---- ask: サンドボックス外実行 ----
+# ---- ask: 危ないサンドボックス外実行 ----
 # 認証情報を読み込むものは日常の承認に埋もれやすいので、理由文の先頭で知らせる
 warn=""
-has "direnv([[:space:]]|$)|\.envrc|(^|[/[:space:]\"'])\.env([._][[:alnum:]_.-]*)?([[:space:]\"';|&)]|$)|\.ssh(/|[[:space:]]|$)|\.aws/|\.config/(gh|gcloud)|\.kube/|\.netrc|gh[[:space:]]+auth[[:space:]]+token|security[[:space:]]+find-(generic|internet)-password|(^|[[:space:]])op[[:space:]]+(read|item|inject)" &&
-  warn="⚠ 認証情報を読み込みます。"
-[ "$escape" = "true" ] &&
-  emit ask "${warn}サンドボックス外実行には承認が必要です（説明: ${desc}）。ループバック接続とローカル listen は allowLocalBinding で許可済みなので、それが理由なら escape は不要です"
+[[ "$risk" == 認証情報* ]] && warn="⚠ 認証情報を読み込みます。"
+[ -n "$risk" ] &&
+  emit ask "${warn}サンドボックス外実行の承認が必要です（該当: ${risk}／説明: ${desc}）"
 
 # ---- ask: 認証情報・書き込み系 API ----
 gh_sub 'auth[[:space:]]+token' && emit ask "認証トークンの取り出しには承認が必要です"
@@ -191,12 +261,6 @@ if gh_sub api && has '(-X|--method)[[:space:]=]+(POST|PUT|PATCH|DELETE)'; then
 fi
 
 # ---- ask: git の実行経路を差し替える指定 ----
-has '(^|[[:space:]])(--upload-pack|--receive-pack|--exec-path)(=|[[:space:]]|$)' &&
-  emit ask "git の実行経路を差し替えるオプションです"
-has '(^|[[:space:]])(GIT_SSH_COMMAND=|GIT_CONFIG_[A-Za-z_]*=)' &&
-  emit ask "git の実行経路を差し替える環境変数です"
-# `git -c` は任意コマンドを仕込めるので ask。`git -C` は作業ディレクトリを変えるだけなので通す。
-has '(^|[^[:alnum:]_-])git[[:space:]]+-c([[:space:]]|=)' &&
-  emit ask "git -c は設定を上書きして任意コマンドを実行できます"
+has "$GIT_EXEC" && emit ask "git の実行経路や設定を差し替える指定です。任意のコマンドを実行できます"
 
 exit 0

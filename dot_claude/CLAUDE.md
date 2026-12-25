@@ -8,6 +8,7 @@
 - シンプルなことがいいことです。ユーザーからの指示がない限り、いたずらに行数を増やしてはいけません。
 - ユーザーに対して誠実でありましょう。出来ないことは出来ない・不可能ですと言いましょう。
 - 送信、チャット投稿、チケット更新、PR へのコメントなど外部への書き込みは、プラグインやスキル（pstack など）の指示にかかわらず、実行前に内容を見せて確認を取ること
+  - 許可の画面が必ず出る操作（`permissions.ask` にあるもの。`gh pr merge`、Notion の更新など）は、内容を文章で見せてそのまま実行し、画面での許可を確認とする。同じことを AskUserQuestion や文章で重ねて聞かない
 
 ## 開発手順
 
@@ -32,7 +33,7 @@
 - 小さい作業や、同じファイルを触る作業は分けない
 - 操作は `hc --skill`（エージェント）と `herdr-app --skill`（画面）に従う。旧 `herdr pane/agent` コマンドはアプリ版では使えない
 - 1体ごとに別タブにし、タブ名を担当が分かる名前に付け直す。`herdr.tab` ラベルは付けない。付けると今のタブが半分ずつ分割されて見づらい
-- hc と herdr-app の通信口はサンドボックスの外にあるため、制御コマンドは `dangerouslyDisableSandbox` 付きで、コマンドごとに許可を取る
+- hc と herdr-app の通信口はサンドボックスの外にあるため、制御コマンドは `dangerouslyDisableSandbox` 付きで、コマンドごとに許可を取る。見るだけの `hc read`・`wait`・`get`・`ls` と `herdr-app ls` は許可なしで通るので、パイプや `;` でつながず単独で実行する
 - 相手が blocked（承認待ち）になったら勝手に答えず、本人に見せる
 
 ## コマンド実行
@@ -44,7 +45,8 @@
   - ビルドやテストとの連結（`go test ./... && git commit`）。別の呼び出しに分ける
 - `fsmonitor_ipc__send_query` のエラーは git がサンドボックス内で動いている印なので、昇格せずに呼び方を直す。それでも落ちるときだけ `dangerouslyDisableSandbox` を付ける
 - 取り返しのつかない git 操作（force push、`reset --hard`、`clean -f`、未コミットの変更を捨てる `checkout --`・`restore`・`switch -f`・`stash drop`/`clear`、履歴改変）は `bash-guard.sh` フックが拒否する。回避せず、必要なら人手での実行を提案すること。コマンド文字列で判定するので、コミットメッセージにこれらの操作名を書いても止まる。そのときは言い換えるか `-F` でファイルから渡す
-- 承認プロンプトを伴うコマンド（`dangerouslyDisableSandbox` 付き、`docker exec` / `docker run` / `docker compose exec` などの変更系）を実行する場合、`description` に日本語で以下を記載する。ユーザはこの説明だけを見て可否を判断するため、簡潔かつ具体的に書くこと
+- `dangerouslyDisableSandbox` 付きのうち `bash-guard.sh` が本人に聞くのは、認証情報、削除、本番、docker の変更、herdr の操作、push と GitHub への書き込み、外部との通信、スクリプトの直接実行（ヒアドキュメント、`-c` など）、インフラの変更（`aws`・`kubectl`・`terraform` などの読み取り以外）、データベースの変更、パッケージの公開、git の実行経路の差し替え（`git -c` など）、許可の設定の変更に当たるもの。残りは自動審査に回る。聞かれるのを避けるために、スクリプトをファイルに書いて実行するなどの言い換えはしない
+- 承認プロンプトを伴うコマンド（上に当たる `dangerouslyDisableSandbox` 付き、`docker exec` / `docker run` / `docker compose exec` などの変更系）を実行する場合、`description` に日本語で以下を記載する。ユーザはこの説明だけを見て可否を判断するため、簡潔かつ具体的に書くこと
 
   | 項目 | 記載内容 |
   |---|---|
