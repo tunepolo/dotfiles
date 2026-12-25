@@ -7,7 +7,7 @@
 # `Bash(git push --force *)` rule), so the real gate lives here.
 #
 #   deny — irreversible history/worktree destruction
-#   ask  — sandbox escapes, credential reads, write-mode API calls
+#   ask  — risky sandbox escapes,
 #
 # Fails closed: if the payload cannot be parsed, ask.
 
@@ -156,9 +156,40 @@ fi
 
 # ---- pass: herdr の見るだけの操作 ----
 # 通信口がサンドボックスの外にあり escape が必須だが、画面や一覧を読むだけで何も変えない。
-# 連結・置換・リダイレクトや別マシン（machine/t7）を含まない、単独の呼び出しに限る
-HERDR_READ='^(hc (read|wait|get|ls)( [A-Za-z0-9_.=:-]+)*|herdr-app ls)$'
+# 知っている引数だけの単独の呼び出しに限り、連結・置換・別マシン（machine/t7）は通さない
+T='( [A-Za-z0-9_][A-Za-z0-9_-]*)?'
+HERDR_READ="^(hc read$T( --lines [0-9]+| --json)*|hc get$T( --json)*|hc ls( --all| --json| --table)*"
+HERDR_READ+="|hc wait$T( --children (any|all)| --timeout [0-9]+| --json)*|herdr-app ls)\$"
 [[ "$cmd" =~ $HERDR_READ ]] && exit 0
+
+# ---- 人に聞く escape の見分け ----
+# escape をすべて人に聞くと1日140件ほどになり、危ないものが埋もれる。ここに当たるものだけ
+# 人に聞き、残りは auto mode の自動審査に任せる。文字列で見分けるので、ファイルに書いた
+# スクリプトの中身や変数に入れたコマンド名は拾えない。迷う形は人に聞く側へ倒す
+flat=${cmd//$'\n'/ }
+risk=""
+# 呼び出しのたびに走るので、grep を起動せず bash の中で照合する
+risky() { [[ "${3-$flat}" =~ $2 ]] && risk="${risk:+${risk}・}$1"; }
+B='(^|[^[:alnum:]_-])'
+E='([^[:alnum:]_-]|$)'
+INTERP='(python[0-9.]*|node|deno|bun|ruby|perl|php|osascript|bash|sh|zsh)'
+CRED="direnv([[:space:]]|$)|\.envrc|(^|[/[:space:]\"'])\.env([._][[:alnum:]_.-]*)?([[:space:]\"';|&)]|$)|\.ssh(/|[[:space:]]|$)|\.aws/|\.config/(gh|gcloud)|\.kube/|\.netrc|gh[[:space:]]+auth[[:space:]]+token|security[[:space:]]+find-(generic|internet)-password|(^|[[:space:]])op[[:space:]]+(read|item|inject)"
+if [ "$escape" = "true" ]; then
+  shopt -s nocasematch
+  risky "認証情報" "$CRED"
+  risky "削除" "${B}(rm|rmdir|unlink|shred|truncate|trash)${E}|[[:space:]]-delete${E}|${B}git[^;|&]*[[:space:]](branch[[:space:]]+(-d|--delete)|worktree[[:space:]]+remove)"
+  risky "本番" "(^|[^a-z])(prod|production)([^a-z]|$)"
+  risky "docker の変更" "${B}docker(-compose)?[[:space:]]([^;|&]*[[:space:]])?(exec|run|create|cp|rm|rmi|build|buildx|push|kill|stop|start|up|down|restart|volume|network|system|prune)${E}"
+  risky "herdr の操作" "${B}(hc|herdr|herdr-app)${E}"
+  # gh は読み取りの呼び出しを取り除き、それでも残れば書き込みとみなす
+  gh_rest=$flat
+  [[ "$flat" == *gh* ]] && gh_rest=$(sed -E 's/gh[[:space:]]+(pr|issue|run|repo|release)[[:space:]]+(view|list|diff|checks|status|watch)//g' <<<"$flat")
+  risky "push・GitHub への書き込み" "${B}git[^;|&]*[[:space:]]push${E}|${B}gh[[:space:]]" "$gh_rest"
+  risky "外部との通信" "${B}(curl|wget|ssh|scp|sftp|rsync|nc|ncat|telnet)${E}"
+  risky "スクリプトの直接実行" "<<|${B}eval${E}|${B}${INTERP}([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[a-z]*[ce]([^a-z]|$)|--eval|-([[:space:]]|$)|<)|\|[[:space:]]*${INTERP}([[:space:]]|$)"
+  risky "許可の設定の変更" "\.claude(/(settings|hooks)|[[:space:];&]|$)"
+  shopt -u nocasematch
+fi
 
 # ---- deny: 承認を求める前に説明を書かせる ----
 # 承認プロンプトに出るのは description だけで、ヒアドキュメントで渡す長い
@@ -167,9 +198,9 @@ HERDR_READ='^(hc (read|wait|get|ls)( [A-Za-z0-9_.=:-]+)*|herdr-app ls)$'
 # 説明を書き直して再提示させられるため。ユーザに丸投げしない。
 #
 # サンドボックス内で完結するコマンドは auto mode の審査で通り、人への承認は出ないので、
-# ここは実際に人の承認を要する経路（escape と docker の変更系）だけを対象にする。
+# ここは実際に人の承認を要する経路（人に聞く escape と docker の変更系）だけを対象にする。
 needs_detail=false
-[ "$escape" = "true" ] && needs_detail=true
+[ -n "$risk" ] && needs_detail=true
 has '(^|[^[:alnum:]_-])docker[[:space:]]+(exec|run|cp|rm|rmi|build|buildx|volume|network|push|kill|stop)([^[:alnum:]_-]|$)' &&
   needs_detail=true
 has '(^|[^[:alnum:]_-])docker[[:space:]]+compose[[:space:]]+([a-z-]+[[:space:]]+)*(up|down|exec|run|restart|rm|kill|stop)([^[:alnum:]_-]|$)' &&
@@ -180,13 +211,12 @@ if [ "$needs_detail" = true ] && [ "${#desc}" -lt 80 ]; then
   emit deny "承認が必要なコマンドですが description が短すぎて可否を判断できません（${#desc} バイト）。日本語で「目的／副作用（書き込むパス・触る DB とテーブル・接続先ホスト・削除や上書きの有無）／元に戻せるか／サンドボックス外で実行する理由」を書いた description を付けて再提示してください。ヒアドキュメントの中身も description 側で説明してください"
 fi
 
-# ---- ask: サンドボックス外実行 ----
+# ---- ask: 危ないサンドボックス外実行 ----
 # 認証情報を読み込むものは日常の承認に埋もれやすいので、理由文の先頭で知らせる
 warn=""
-has "direnv([[:space:]]|$)|\.envrc|(^|[/[:space:]\"'])\.env([._][[:alnum:]_.-]*)?([[:space:]\"';|&)]|$)|\.ssh(/|[[:space:]]|$)|\.aws/|\.config/(gh|gcloud)|\.kube/|\.netrc|gh[[:space:]]+auth[[:space:]]+token|security[[:space:]]+find-(generic|internet)-password|(^|[[:space:]])op[[:space:]]+(read|item|inject)" &&
-  warn="⚠ 認証情報を読み込みます。"
-[ "$escape" = "true" ] &&
-  emit ask "${warn}サンドボックス外実行には承認が必要です（説明: ${desc}）。ループバック接続とローカル listen は allowLocalBinding で許可済みなので、それが理由なら escape は不要です"
+[[ "$risk" == 認証情報* ]] && warn="⚠ 認証情報を読み込みます。"
+[ -n "$risk" ] &&
+  emit ask "${warn}サンドボックス外実行の承認が必要です（該当: ${risk}／説明: ${desc}）"
 
 # ---- ask: 認証情報・書き込み系 API ----
 gh_sub 'auth[[:space:]]+token' && emit ask "認証トークンの取り出しには承認が必要です"

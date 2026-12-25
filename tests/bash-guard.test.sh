@@ -123,8 +123,7 @@ assert_decision deny "filter-repo" 'git filter-repo --path x'
 assert_decision deny "filter-branch" 'git filter-branch --tree-filter x HEAD'
 assert_decision deny "gh repo delete" 'gh repo delete foo/bar'
 
-echo "case 4: サンドボックス外実行と認証情報の扱いは ask"
-assert_decision ask "サンドボックス外" 'go test ./...' true "${DESC_OK}"
+echo "case 4: 認証情報と書き込み系の扱いは ask"
 assert_decision ask "gh auth token の埋め込み" 'GH_TOKEN=$(gh auth token) zizmor .'
 assert_decision ask "gh secret set" 'gh secret set FOO --body bar'
 assert_decision ask "gh api の書き込み" 'gh api -X DELETE repos/o/r/x'
@@ -161,9 +160,9 @@ fi
 # 対象は実際に承認を要する経路に限る。サンドボックス内で完結するコマンドは
 # 自動許可でプロンプトが出ないので、ここで縛ると摩擦だけが増える。
 echo "case 8: 承認を要する経路は説明が無いと deny"
-assert_decision deny "サンドボックス外・説明なし" 'go test ./...' true
-assert_decision deny "サンドボックス外・説明が短い" 'go test ./...' true 'テスト実行'
-assert_decision ask "サンドボックス外・説明が十分" 'go test ./...' true "${DESC_OK}"
+assert_decision deny "サンドボックス外の削除・説明なし" 'rm -r build' true
+assert_decision deny "サンドボックス外の削除・説明が短い" 'rm -r build' true '掃除'
+assert_decision ask "サンドボックス外の削除・説明が十分" 'rm -r build' true "${DESC_OK}"
 assert_decision deny "docker exec・説明が短い" 'docker exec -i pg-1 psql -c "select 1"' false 'DB確認'
 assert_decision pass "docker exec・説明が十分" 'docker exec -i pg-1 psql -c "select 1"' false "${DESC_OK}"
 assert_decision deny "docker compose exec・説明が短い" 'docker compose exec -T db psql' false '確認'
@@ -182,8 +181,8 @@ assert_decision pass "docker という語を含むだけの文字列" 'grep -rn 
 echo "case 10: 閾値は 80 バイト。境界を跨ぐところで判定が変わる"
 DESC_79=$(printf 'a%.0s' $(seq 1 79))
 DESC_80=$(printf 'a%.0s' $(seq 1 80))
-assert_decision deny "79 バイト" 'go test ./...' true "${DESC_79}"
-assert_decision ask "80 バイト" 'go test ./...' true "${DESC_80}"
+assert_decision deny "79 バイト" 'rm -r build' true "${DESC_79}"
+assert_decision ask "80 バイト" 'rm -r build' true "${DESC_80}"
 
 echo "case 11: 破壊的操作の deny は説明の有無より優先する"
 assert_decision deny "force push は説明があっても deny" 'git push --force origin main' false "${DESC_OK}"
@@ -200,16 +199,16 @@ assert_decision deny "cd 相対パス && git" 'cd repo && git status' true "${DE
 assert_decision deny "git -C プロジェクト配下" 'git -C /proj/repo push origin main' true "${DESC_OK}"
 assert_decision deny "git の出力を head に渡す" 'git log --oneline | head -5' true "${DESC_OK}"
 assert_decision deny "gh の出力を grep に渡す" 'gh pr view 1 2>&1 | grep -v x' true "${DESC_OK}"
-assert_decision ask "プロジェクト外への cd" 'cd ~/.local/share/chezmoi && git commit -m x' true "${DESC_OK}"
-assert_decision ask "プロジェクト外への git -C" 'git -C /Users/x/dotfiles log | head' true "${DESC_OK}"
-assert_decision ask "前方一致だけの別ディレクトリ" 'cd /proj2/x && git status' true "${DESC_OK}"
-# 行き先を解決できないときは分けて済むと言い切れないので、判定を人に委ねる
-assert_decision ask "変数の行き先" 'cd "$W" && git status' true "${DESC_OK}"
-assert_decision ask "変数の git -C" 'git -C $WT log | head' true "${DESC_OK}"
+assert_decision pass "プロジェクト外への cd" 'cd ~/.local/share/chezmoi && git commit -m x' true "${DESC_OK}"
+assert_decision pass "プロジェクト外への git -C" 'git -C /Users/x/dotfiles log | head' true "${DESC_OK}"
+assert_decision pass "前方一致だけの別ディレクトリ" 'cd /proj2/x && git status' true "${DESC_OK}"
+# 行き先を解決できないときは分けて済むと言い切れないので、突き返さない
+assert_decision pass "変数の行き先" 'cd "$W" && git status' true "${DESC_OK}"
+assert_decision pass "変数の git -C" 'git -C $WT log | head' true "${DESC_OK}"
 assert_decision ask "親ディレクトリへ出る相対パス" 'cd ../other-repo && git push' true "${DESC_OK}"
-assert_decision ask "cd -" 'cd - && git status' true "${DESC_OK}"
+assert_decision pass "cd -" 'cd - && git status' true "${DESC_OK}"
 assert_decision deny "下る相対パス" 'cd ./repo && git status' true "${DESC_OK}"
-assert_decision ask "git を含まないパイプ" 'npm run test:e2e 2>&1 | tail -20' true "${DESC_OK}"
+assert_decision pass "git を含まないパイプ" 'npm run test:e2e 2>&1 | tail -20' true "${DESC_OK}"
 assert_decision pass "escape なしは対象外" 'cd /proj/repo && git status'
 
 # 認証情報を読み込む escape は日常の承認に埋もれやすいので、理由文の先頭で知らせる
@@ -246,13 +245,14 @@ assert_decision pass "hc wait" 'hc wait --children any --timeout 600' true
 assert_decision pass "hc get" 'hc get t7 --json' true
 assert_decision pass "hc ls" 'hc ls' true
 assert_decision pass "herdr-app ls" 'herdr-app ls' true
+assert_decision ask "知らない引数" 'hc read t7 --on=box' true "${DESC_OK}"
 assert_decision ask "hc send" 'hc send t7 yes' true "${DESC_OK}"
 assert_decision ask "hc keys" 'hc keys t7 enter' true "${DESC_OK}"
 assert_decision ask "hc kill" 'hc kill t7' true "${DESC_OK}"
 assert_decision ask "hc run" 'hc run claude' true "${DESC_OK}"
 assert_decision ask "herdr-app do" 'herdr-app do tab.close' true "${DESC_OK}"
 assert_decision ask "前方一致だけの別コマンド" 'hc readx t7' true "${DESC_OK}"
-assert_decision ask "別の場所の hc" './hc read t7' true "${DESC_OK}"
+assert_decision ask "別の場所の hc は素通りしない" './hc read t7' true "${DESC_OK}"
 assert_decision ask "環境変数の前置き" 'PATH=/tmp/x hc read t7' true "${DESC_OK}"
 assert_decision ask "別のマシンへの接続" 'hc read box/t7' true "${DESC_OK}"
 assert_decision ask "; で連結" 'hc read t7; rm -rf x' true "${DESC_OK}"
@@ -262,6 +262,32 @@ assert_decision ask "コマンド置換" 'hc read $(hc kill t7)' true "${DESC_OK
 assert_decision ask "リダイレクト" 'hc read t7 > x.sh' true "${DESC_OK}"
 assert_decision ask "改行で連結" $'hc read t7\nhc kill t7' true "${DESC_OK}"
 assert_decision ask "ヒアドキュメント" $'hc read t7 <<EOF\n$(hc kill t7)\nEOF' true "${DESC_OK}"
+
+# 危ないものだけ人に聞き、残りは auto mode の自動審査に任せる
+echo "case 15: escape のうち自動審査に任せるもの"
+assert_decision pass "go test" 'go test ./...' true
+assert_decision pass "ファイルのスクリプト" 'python3 -I tools/gen.py --lines 3' true
+assert_decision pass "npm run" 'npm run build' true
+assert_decision pass "別リポジトリの git commit" 'cd ~/other && git add a && git commit -m "feat: x"' true
+assert_decision pass "gh の読み取り" 'cd ~/other && gh pr view 1' true
+assert_decision pass "docker の読み取り" 'docker logs pg-1 --tail 20' true
+assert_decision pass "単語の一部（product、format、curly）" 'make product format curly' true
+
+echo "case 16: escape のうち人に聞くもの"
+for c in \
+  'rm -r build' 'cd x && \rm y' '"rm" y' 'find . -name x -delete' 'ls | xargs rm' 'git -C /x branch -D y' \
+  'MFPB_REF=prod test.sh' 'deploy --env production' 'psql -h mf-PROD-db' \
+  'docker exec pg-1 ls' 'docker compose -f a.yml up -d' 'docker --context x run y' 'docker-compose down' \
+  $'docker \\\n  exec pg-1 ls' \
+  'git -C /x push origin y' 'git --git-dir=/x/.git push' 'cd ~/o && gh pr create --fill' \
+  'cd ~/o && gh pr view 1 && gh pr merge 1' 'cd ~/o && gh api repos/o/r' \
+  'direnv exec . make' 'cat ~/.aws/config' \
+  'curl https://example.com' 'ssh box ls' 'rsync a box:b' \
+  'python3 -c "print(1)"' 'python3 -I -' 'bash -lc "ls"' 'node -e "1"' 'perl -0777 -pe "s/a/b/" x' \
+  'cat x | sh' 'bash < x' 'eval "$X"' $'cat > a.sh <<\'EOF\'\nls\nEOF' \
+  'sed -i "" s/a/b/ ~/.claude/hooks/bash-guard.sh' 'cp x ~/.claude/settings.json'; do
+  assert_decision ask "${c}" "${c}" true "${DESC_OK}"
+done
 
 echo
 echo "pass=${PASS} fail=${FAIL}"
