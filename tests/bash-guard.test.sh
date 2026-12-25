@@ -289,6 +289,28 @@ for c in \
   assert_decision ask "${c}" "${c}" true "${DESC_OK}"
 done
 
+echo "case 17: 書き方を変えても人に聞く"
+for c in \
+  "bash -euo pipefail -c 'ls'" "python3 -W ignore -c 'x'" "php -r 'x'" 'node -p 1' 'cat x | /bin/bash' 'cat x | env A=1 sh' \
+  'cat certs/server.key' 'cat a.pem' 'cat credentials.json' 'cat secrets/a.txt' 'cp -r ~/.aws backup' 'ls ~/.kube' \
+  'node --env-file=.env app.js' 'gcloud auth print-access-token' 'aws secretsmanager get-secret-value --secret-id x' \
+  'cp settings.json ~/.claude/' 'cd ~/.claude/ && ls' 'cp settings.json "$HOME/.claude"' 'cp x ~/.claude.json' \
+  'sed -i "" s/a/b/ dot_claude/hooks/x.sh' 'chezmoi apply' \
+  'kubectl --context stg delete ns app' 'terraform -chdir=infra destroy' 'terraform -chdir=infra apply' \
+  "psql -h db -f x -v 'DROP TABLE users'" 'aws s3api delete-object --key a' 'git -C /x branch -r -d origin/y' 'git -C /x tag -d v1'; do
+  assert_decision ask "${c}" "${c}" true "${DESC_OK}"
+done
+assert_decision deny "git -c は説明が短いと差し戻す" 'git -c core.pager=sh -C /other log' true '確認'
+assert_decision ask "--no-pager の後ろの git -c" 'git --no-pager -c core.pager=sh log'
+assert_decision deny "--git-dir 付きの reset --hard" 'git --git-dir=/x/.git --work-tree=/x reset --hard HEAD~3'
+assert_decision deny "--no-pager 付きの clean -fd" 'git --no-pager -C /x clean -fd'
+assert_decision deny "空白を含むパスの reset --hard" 'git -C "/a b" reset --hard'
+assert_decision deny "--git-dir 付きの force push" 'git --git-dir /x/.git push --force'
+assert_decision pass "引数のあるスクリプトのファイル" 'bash scripts/test.sh --workers=1' true
+assert_decision pass "--no-pager の log" 'cd ~/other && git --no-pager log -3' true
+assert_decision pass "terraform の読み取り" 'terraform -chdir=infra plan' true
+assert_decision pass ".claude の下の記録を読む" 'ls ~/.claude/projects/x' true
+
 echo
 echo "pass=${PASS} fail=${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

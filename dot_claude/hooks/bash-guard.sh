@@ -50,7 +50,10 @@ has() { grep -Eq "$1" <<<"$cmd"; }
 
 # サブコマンドが実際に git/gh の呼び出しになっているか。`git -C path push` や
 # `$(gh auth token)` のような形も拾い、文字列として言及しただけの場合は拾わない。
-git_sub() { has "(^|[^[:alnum:]_-])git([[:space:]]+(-C|-c)[[:space:]]+[^[:space:]]+)*[[:space:]]+$1([^[:alnum:]_-]|$)"; }
+# git とサブコマンドの間には、-C <path> や --git-dir=<path>、--no-pager などが入りうる
+WORD="([^[:space:]\"']|\"[^\"]*\"|'[^']*')+"
+GIT_OPTS="([[:space:]]+(-[Cc]|--(git-dir|work-tree|namespace))[[:space:]]+${WORD}|[[:space:]]+-${WORD})*"
+git_sub() { has "(^|[^[:alnum:]_-])git${GIT_OPTS}[[:space:]]+$1([^[:alnum:]_-]|$)"; }
 gh_sub() { has "(^|[^[:alnum:]_-])gh[[:space:]]+$1([^[:alnum:]_-]|$)"; }
 
 # 指定した git サブコマンドの「引数部分だけ」を取り出す。区切り（; | & 改行）で
@@ -62,7 +65,9 @@ git_args() {
   if [ "$PERL_OK" = true ]; then
     printf '%s' "$cmd" | SUB="$1" perl -0777 -ne '
       my $s = quotemeta($ENV{SUB});
-      while (/(?:^|[^\w-])git(?:\s+-[cC]\s+\S+)*\s+$s(?![\w-])([^\n;|&]*)/g) { print "$1\n" }'
+      my $w = qr/(?:[^\s"\x27]|"[^"]*"|\x27[^\x27]*\x27)+/;
+      my $o = qr/(?:\s+(?:-[cC]|--(?:git-dir|work-tree|namespace))\s+$w|\s+-$w)*/;
+      while (/(?:^|[^\w-])git$o\s+$s(?![\w-])([^\n;|&]*)/g) { print "$1\n" }'
   else
     printf '%s' "$cmd"
   fi
@@ -170,14 +175,21 @@ flat=${cmd//$'\n'/ }
 risk=""
 # 呼び出しのたびに走るので、grep を起動せず bash の中で照合する
 risky() { [[ "${3-$flat}" =~ $2 ]] && risk="${risk:+${risk}・}$1"; }
+# `git -c` は任意コマンドを仕込めるので聞く。`git -C` は作業ディレクトリを変えるだけなので通す
+GIT_EXEC="(^|[[:space:]])(--upload-pack|--receive-pack|--exec-path)(=|[[:space:]]|$)|(^|[[:space:]])(GIT_SSH_COMMAND=|GIT_CONFIG_[A-Za-z_]*=)|(^|[^[:alnum:]_-])git${GIT_OPTS}[[:space:]]+-c([[:space:]]|=)"
 B='(^|[^[:alnum:]_-])'
 E='([^[:alnum:]_-]|$)'
 INTERP='(python[0-9.]*|node|deno|bun|ruby|perl|php|osascript|bash|sh|zsh)'
-CRED="direnv([[:space:]]|$)|\.envrc|(^|[/[:space:]\"'])\.env([._][[:alnum:]_.-]*)?([[:space:]\"';|&)]|$)|\.ssh(/|[[:space:]]|$)|\.aws/|\.config/(gh|gcloud)|\.kube/|\.netrc|gh[[:space:]]+auth[[:space:]]+token|security[[:space:]]+find-(generic|internet)-password|(^|[[:space:]])op[[:space:]]+(read|item|inject)"
+CRED="direnv([[:space:]]|$)|\.envrc|(^|[=:/[:space:]\"'])\.env([._][[:alnum:]_.-]*)?([[:space:]\"';|&)]|$)"
+CRED+="|\.(ssh|aws|kube|azure)([^[:alnum:]_-]|$)|\.config/(gh|gcloud)|\.netrc"
+CRED+="|[[:alnum:]_*-]\.(pem|key)([^[:alnum:]_-]|$)|credentials\.(json|ya?ml|db)|(^|[=:/[:space:]\"'])secrets/"
+CRED+="|gh[[:space:]]+auth[[:space:]]+token|security[[:space:]]+find-(generic|internet)-password|(^|[[:space:]])op[[:space:]]+(read|item|inject)"
+CRED+="|gcloud[^;|&]*[[:space:]]print-(access|identity)-token|secretsmanager|get-parameter|get-session-token|assume-role|get-login-password"
 if [ "$escape" = "true" ]; then
   shopt -s nocasematch
   risky "認証情報" "$CRED"
-  risky "削除" "${B}(rm|rmdir|unlink|shred|truncate|trash)${E}|[[:space:]]-delete${E}|${B}git[^;|&]*[[:space:]](branch[[:space:]]+(-d|--delete)|worktree[[:space:]]+remove)"
+  risky "削除" "${B}(rm|rmdir|unlink|shred|trash)${E}|(^|[^[:alnum:]])(delete|destroy|drop|truncate)([^[:alnum:]]|$)|${B}git[^;|&]*[[:space:]](worktree[[:space:]]+remove|(branch|tag)[[:space:]]([^;|&]*[[:space:]])?-[a-z]*d([[:space:]]|$))"
+  risky "インフラの変更" "${B}(terraform|tofu|kubectl|helm)[[:space:]]([^;|&]*[[:space:]])?(apply|import|replace|patch|scale|edit|install|upgrade|rollback)${E}"
   risky "本番" "(^|[^a-z])(prod|production)([^a-z]|$)"
   risky "docker の変更" "${B}docker(-compose)?[[:space:]]([^;|&]*[[:space:]])?(exec|run|create|cp|rm|rmi|build|buildx|push|kill|stop|start|up|down|restart|volume|network|system|prune)${E}"
   risky "herdr の操作" "${B}(hc|herdr|herdr-app)${E}"
@@ -186,9 +198,13 @@ if [ "$escape" = "true" ]; then
   [[ "$flat" == *gh* ]] && gh_rest=$(sed -E 's/gh[[:space:]]+(pr|issue|run|repo|release)[[:space:]]+(view|list|diff|checks|status|watch)//g' <<<"$flat")
   risky "push・GitHub への書き込み" "${B}git[^;|&]*[[:space:]]push${E}|${B}gh[[:space:]]" "$gh_rest"
   risky "外部との通信" "${B}(curl|wget|ssh|scp|sftp|rsync|nc|ncat|telnet)${E}"
-  risky "スクリプトの直接実行" "<<|${B}eval${E}|${B}${INTERP}([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[a-z]*[ce]([^a-z]|$)|--eval|-([[:space:]]|$)|<)|\|[[:space:]]*${INTERP}([[:space:]]|$)"
-  risky "許可の設定の変更" "\.claude(/(settings|hooks)|[[:space:];&]|$)"
+  # オプションは値を取ることがある（bash -euo pipefail -c）。パイプの先はパスや env の前置きも見る
+  opts="([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*"
+  risky "スクリプトの直接実行" "<<|${B}eval${E}|${B}${INTERP}[\"']?${opts}[[:space:]]*(<|[[:space:]](-[a-z]*[cerp]([^a-z]|$)|-c[^[:space:]]|--(eval|print)|-([[:space:]]|$)))|\|&?[[:space:]]*((env|xargs|nohup|time|command|exec)[[:space:]]([^;|&]*[[:space:]])?)?([^[:space:];|&]*/)?${INTERP}([^[:alnum:]_.-]|$)"
+  risky "許可の設定の変更" "\.claude/?([^/[:alnum:]_-]|$)|[._]claude/(settings|hooks)|${B}chezmoi[^;|&]*[[:space:]](apply|update|init|forget)${E}"
   shopt -u nocasematch
+  # -C と -c を区別するので、大文字と小文字を分ける設定に戻してから見る
+  risky "git の実行経路の差し替え" "$GIT_EXEC"
 fi
 
 # ---- deny: 承認を求める前に説明を書かせる ----
@@ -227,12 +243,6 @@ if gh_sub api && has '(-X|--method)[[:space:]=]+(POST|PUT|PATCH|DELETE)'; then
 fi
 
 # ---- ask: git の実行経路を差し替える指定 ----
-has '(^|[[:space:]])(--upload-pack|--receive-pack|--exec-path)(=|[[:space:]]|$)' &&
-  emit ask "git の実行経路を差し替えるオプションです"
-has '(^|[[:space:]])(GIT_SSH_COMMAND=|GIT_CONFIG_[A-Za-z_]*=)' &&
-  emit ask "git の実行経路を差し替える環境変数です"
-# `git -c` は任意コマンドを仕込めるので ask。`git -C` は作業ディレクトリを変えるだけなので通す。
-has '(^|[^[:alnum:]_-])git[[:space:]]+-c([[:space:]]|=)' &&
-  emit ask "git -c は設定を上書きして任意コマンドを実行できます"
+has "$GIT_EXEC" && emit ask "git の実行経路や設定を差し替える指定です。任意のコマンドを実行できます"
 
 exit 0
