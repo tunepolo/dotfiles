@@ -32,6 +32,9 @@ assert_file_contains() {
   fi
 }
 
+# 作れないまま進むと偽物のコマンドが使われず実機の設定を変えるので、呼び出し側で必ず止める
+make_stub_dir() { mktemp -d "${TMPDIR:-/tmp}/chezmoiscripts.XXXXXX"; }
+
 EXPECTED_SCRIPTS=(
   "run_once_after_01_macos-defaults.sh"
   "run_once_after_02_diff-highlight.sh"
@@ -57,7 +60,7 @@ done
 echo "case 3: macOS defaults スクリプトは非 Darwin で 0 終了する（chezmoi apply を止めない）"
 MACOS_SCRIPT="${CHEZMOI_SCRIPTS_DIR}/run_once_after_01_macos-defaults.sh"
 if [[ -f "${MACOS_SCRIPT}" ]]; then
-  STUB_DIR="$(mktemp -d)"
+  STUB_DIR="$(make_stub_dir)" || exit 1
   cat >"${STUB_DIR}/uname" <<'EOF'
 #!/usr/bin/env bash
 echo "Linux"
@@ -75,6 +78,19 @@ echo "case 4: mise config に npm グローバルパッケージが定義され�
 MISE_CONFIG="${REPO_ROOT}/private_dot_config/mise/config.toml"
 assert_file_contains "${MISE_CONFIG}" '^"npm:npm-check-updates"' "npm:npm-check-updates が mise config に存在する"
 assert_file_contains "${MISE_CONFIG}" '^"npm:git-delete-squashed"' "npm:git-delete-squashed が mise config に存在する"
+
+echo "case 5: macOS defaults スクリプトは Finder のフォルダ優先表示と検索範囲を設定する"
+STUB_DIR="$(make_stub_dir)" || exit 1
+# 実機の設定を変えないよう、defaults は引数の記録だけ、killall は何もしない
+printf '#!/bin/sh\necho Darwin\n' >"${STUB_DIR}/uname"
+printf '#!/bin/sh\necho "$*" >>"%s/calls.log"\n' "${STUB_DIR}" >"${STUB_DIR}/defaults"
+printf '#!/bin/sh\n' >"${STUB_DIR}/killall"
+chmod +x "${STUB_DIR}/uname" "${STUB_DIR}/defaults" "${STUB_DIR}/killall"
+USER="${USER:-test}" PATH="${STUB_DIR}:/usr/bin:/bin" bash "${MACOS_SCRIPT}" >/dev/null 2>&1
+assert_exit 0 "$?" "Darwin での実行は 0 終了"
+assert_file_contains "${STUB_DIR}/calls.log" '^write com.apple.finder _FXSortFoldersFirst -bool true$' "名前順でフォルダを前に置く"
+assert_file_contains "${STUB_DIR}/calls.log" '^write com.apple.finder FXDefaultSearchScope -string SCcf$' "検索範囲はカレントディレクトリ"
+rm -rf "${STUB_DIR}"
 
 echo ""
 echo "結果: ${PASS} pass / ${FAIL} fail"
