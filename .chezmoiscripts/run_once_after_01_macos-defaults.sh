@@ -16,7 +16,7 @@ defaults write com.apple.finder AppleShowAllFiles -bool true
 defaults write com.apple.finder ShowPathbar -bool true
 
 # 名前で並べ替えを選択時にディレクトリを前に置くようにする
-defaults write com.apple.finder FXDefaultSearchScope -string "SCcf"
+defaults write com.apple.finder _FXSortFoldersFirst -bool true
 
 # 検索時にデフォルトでカレントディレクトリを検索
 defaults write com.apple.finder FXDefaultSearchScope -string "SCcf"
